@@ -20,9 +20,22 @@ from dataclasses import dataclass, field
 from enum import StrEnum
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
+from pydantic import (
+    AfterValidator,
+    BaseModel,
+    ConfigDict,
+    Field,
+    StrictBool,
+    StrictInt,
+    StringConstraints,
+    model_validator,
+)
 
-from geocomponents.descriptions.naming import LegalName, validate_unique_names
+from geocomponents.descriptions.naming import (
+    LegalName,
+    validate_name,
+    validate_unique_names,
+)
 
 # --------------------------------------------------------------------------
 # Builtin scalar types -> PostgreSQL column types.
@@ -275,6 +288,60 @@ class DatasetDef(BaseModel):
             (codelist.name for codelist in self.codelists),
             where=f"dataset {self.name!r} codelists",
         )
+        return self
+
+
+# --------------------------------------------------------------------------
+# Domain settings combined with a parsed UML schema by the reference converter
+# --------------------------------------------------------------------------
+
+
+def validate_field_path(path: str) -> str:
+    for part in path.split("."):
+        validate_name(part)
+    return path
+
+
+FieldPath = Annotated[str, AfterValidator(validate_field_path)]
+
+
+class CollectionSettings(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    outward_identifier: FieldPath | None = None
+    server_managed: dict[FieldPath, str] = Field(default_factory=dict)
+
+
+class GeneralSettings(CollectionSettings):
+    srid: StrictInt
+    has_z: StrictBool
+
+
+class DomainDocument(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    general: GeneralSettings
+    collections: dict[LegalName, CollectionSettings] = Field(default_factory=dict)
+
+    @model_validator(mode="after")
+    def validate_collection_settings(self) -> DomainDocument:
+        validate_unique_names(self.collections, where="domain collection keys")
+        for name, collection in self.collections.items():
+            if (
+                self.general.outward_identifier is not None
+                and collection.outward_identifier is not None
+            ):
+                raise ValueError(
+                    f"collection {name!r}: outward_identifier conflicts with domain.general"
+                )
+            duplicate = (
+                self.general.server_managed.keys() & collection.server_managed.keys()
+            )
+            if duplicate:
+                raise ValueError(
+                    f"collection {name!r}: server_managed path(s) {sorted(duplicate)} "
+                    "also declared in domain.general"
+                )
         return self
 
 
