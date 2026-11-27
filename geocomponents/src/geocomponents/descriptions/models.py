@@ -304,6 +304,33 @@ class DomainDef(BaseModel):
     general: DomainGeneralDef
     collections: dict[LegalName, DomainCollectionDef] | None = None
 
+    @model_validator(mode="after")
+    def _validate_conflicts(self):
+        if self.collections:
+            validate_unique_names(
+                (name for name in self.collections),
+                where="domain collections",
+            )
+
+        if self.general.outward_identifier and self.collections:
+            for name, coll in self.collections.items():
+                if coll.outward_identifier:
+                    raise ValueError(
+                        f"Conflict: domain general outward_identifier is set, "
+                        f"but collection {name!r} also has an outward_identifier."
+                    )
+
+        if self.general.server_managed and self.collections:
+            for name, coll in self.collections.items():
+                if coll.server_managed:
+                    for key in coll.server_managed:
+                        if key in self.general.server_managed:
+                            raise ValueError(
+                                f"Conflict: domain general server_managed has key {key!r}, "
+                                f"but collection {name!r} also has server_managed for the same key."
+                            )
+        return self
+
 
 # --------------------------------------------------------------------------
 # Resolved, DB-neutral layer (produced by the loader)
