@@ -26,14 +26,6 @@ _GM_TO_GEOCOMPONENTS: dict[str, str] = {
     "GM_MultiSurface": "MultiPolygon",
 }
 
-# DAT TypeName → scalar server_managed token for top-level fields.
-_DAT_SCALAR_SERVER_MANAGED: dict[str, str] = {
-    "oppdateringsdato": "timestamp_iso",
-}
-
-# DAT TypeName that triggers the FKB outward_identifier / versjonId convention.
-_FKB_IDENTIFIKASJON_TYPENAME = "Identifikasjon"
-
 
 # ---------------------------------------------------------------------------
 # QMS conversion helpers
@@ -117,31 +109,6 @@ def _convert_feature_type(
     server_managed: dict[str, str] = {}
 
     for attr in ft.get("AttributeTypes", []):
-        qms_type = attr.get("Type", "")
-        attr_name = validate_name(attr["Name"])
-        dat = dat_by_uuid.get(attr.get("UUID", ""))
-
-        # Top-level scalar fields managed by the server (e.g. oppdateringsdato).
-        if dat and dat.get("TypeName") in _DAT_SCALAR_SERVER_MANAGED:
-            server_managed[attr_name] = _DAT_SCALAR_SERVER_MANAGED[dat["TypeName"]]
-            fld = _convert_attr(attr, dat_by_uuid, codelists)
-            if fld:
-                fields.append(fld)
-            continue
-
-        # FKB Identifikasjon struct → outward_identifier + server_managed versjonid.
-        if (
-            qms_type == "Struct"
-            and dat
-            and dat.get("TypeName") == _FKB_IDENTIFIKASJON_TYPENAME
-        ):
-            outward_identifier = f"{attr_name}.lokalid"
-            server_managed[f"{attr_name}.versjonid"] = "timestamp_iso"
-            fld = _convert_attr(attr, dat_by_uuid, codelists)
-            if fld:
-                fields.append(fld)
-            continue
-
         fld = _convert_attr(attr, dat_by_uuid, codelists)
         if fld:
             fields.append(fld)
