@@ -92,9 +92,7 @@ def _convert_attr(
 def _convert_feature_type(
     ft: dict,
     dat_by_uuid: dict[str, dict],
-    srid: int,
     codelists: dict[str, dict],
-    has_z: bool,
 ) -> dict:
     """Convert one QMS FeatureType to a geocomponents collection dict."""
     coll_name = validate_name(ft["Name"])
@@ -117,7 +115,7 @@ def _convert_feature_type(
         "name": coll_name,
         "title": ft["Name"],
         "description": description,
-        "geometry": {"type": geom_type, "srid": srid, "has_z": has_z},
+        "geometry": {"type": geom_type},
     }
     if outward_identifier:
         coll["outward_identifier"] = outward_identifier
@@ -127,15 +125,13 @@ def _convert_feature_type(
     return coll
 
 
-def parse_qms(data: dict, dataset_name: str, srid: int, has_z: bool) -> str:
+def parse_qms(data: dict, dataset_name: str) -> str:
     dat_by_uuid = _build_dat_lookup(data)
     codelists: dict[str, dict] = {}
     collections = []
 
     for ft in data.get("FeatureTypes", []):
-        collections.append(
-            _convert_feature_type(ft, dat_by_uuid, srid, codelists, has_z)
-        )
+        collections.append(_convert_feature_type(ft, dat_by_uuid, codelists))
 
     obj_katalog = data.get("Objektkatalog", {})
     title = obj_katalog.get("ObjektkatalogFullstendigNavn") or dataset_name
@@ -183,8 +179,6 @@ def _cli_main() -> None:  # pragma: no cover
     domainless_dataset = parse_qms(
         yaml.safe_load(args.uml.read_text(encoding="utf-8")),
         args.dataset_name,
-        srid=4326,
-        has_z=False,
     )
     args.output.write_text(domainless_dataset, encoding="utf-8")
 
