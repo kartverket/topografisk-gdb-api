@@ -22,7 +22,11 @@ from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
 
-from geocomponents.descriptions.naming import LegalName, validate_unique_names
+from geocomponents.descriptions.naming import (
+    LegalDotName,
+    LegalName,
+    validate_unique_names,
+)
 
 # --------------------------------------------------------------------------
 # Builtin scalar types -> PostgreSQL column types.
@@ -283,22 +287,22 @@ class DomainGeneralDef(BaseModel):
 
     srid: int
     has_z: bool
-    outward_identifier: str | None = None
-    server_managed: dict[str, str] | None = None
+    outward_identifier: LegalDotName | None = None
+    server_managed: dict[LegalDotName, str] | None = None
 
 
 class DomainCollectionDef(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    outward_identifier: str | None = None
-    server_managed: dict[str, str] | None = None
+    outward_identifier: LegalDotName | None = None
+    server_managed: dict[LegalDotName, str] | None = None
 
 
 class DomainDef(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     general: DomainGeneralDef
-    collections: dict[str, DomainCollectionDef] | None = None
+    collections: dict[LegalName, DomainCollectionDef] | None = None
 
 
 # --------------------------------------------------------------------------
