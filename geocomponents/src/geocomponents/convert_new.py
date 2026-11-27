@@ -125,7 +125,7 @@ def _convert_feature_type(
     return coll
 
 
-def parse_qms(data: dict, dataset_name: str) -> str:
+def parse_qms(data: dict, dataset_name: str) -> dict:
     dat_by_uuid = _build_dat_lookup(data)
     codelists: dict[str, dict] = {}
     collections = []
@@ -138,22 +138,117 @@ def parse_qms(data: dict, dataset_name: str) -> str:
     version = obj_katalog.get("Versjon", "")
     description = f"{title} {version}".strip() if version else title
 
-    dataset: dict = {
+    return {
         "name": dataset_name,
         "title": title,
         "description": description,
         "collections": collections,
         "codelists": list(codelists.values()),
     }
-    return yaml.dump(
-        dataset, allow_unicode=True, sort_keys=False, default_flow_style=False
-    )
 
 
 def _validate_domain(domain: dict) -> None:
     validated_model = DomainDef.model_validate(domain)
     if validated_model:
         print("Domain validated successfully.")  # noqa: T201
+
+
+def _outward_identifier_exists_in_collection(
+    collection: dict, outward_identifier: str
+) -> bool:
+    outward_identifier_array = outward_identifier.split(".")
+    for attribute in collection["fields"]:
+        if len(outward_identifier_array) > 1:
+            if (
+                attribute["name"] == outward_identifier_array[0]
+                and "fields" in attribute
+                and any(
+                    sub_attr["name"] == outward_identifier_array[1]
+                    for sub_attr in attribute["fields"]
+                )
+            ):
+                return True
+        elif (
+            len(outward_identifier_array) == 1
+            and attribute["name"] == outward_identifier_array[0]
+        ):
+            return True
+    return False
+
+
+def _server_managed_exists_in_collection(
+    collection: dict, server_managed: dict
+) -> bool:
+    server_managed_list = []
+    for key in server_managed:
+        server_managed_list.append(key.split("."))
+
+    server_managed_present = [False] * len(server_managed_list)
+    for i, key in enumerate(server_managed_list):
+        for attribute in collection["fields"]:
+            if len(key) > 1:
+                if (
+                    attribute["name"] == key[0]
+                    and "fields" in attribute
+                    and any(
+                        sub_attr["name"] == key[1] for sub_attr in attribute["fields"]
+                    )
+                ):
+                    server_managed_present[i] = True
+                    break
+            elif len(key) == 1 and attribute["name"] == key[0]:
+                server_managed_present[i] = True
+                break
+
+    return all(server_managed_present)
+
+
+def combine_uml_and_domain(uml: dict, domain: dict) -> str:
+
+    dataset = uml
+
+    dataset["srid"] = domain["general"]["srid"]
+
+    for collection in dataset.get("collections", []):
+        collection["geometry"]["has_z"] = domain["general"]["has_z"]
+
+        outward_identifier = (
+            domain["general"].get("outward_identifier")
+            if domain["general"].get("outward_identifier")
+            else domain.get("collections", {})
+            .get(collection["name"], {})
+            .get("outward_identifier")
+        )
+        if outward_identifier:
+            if not _outward_identifier_exists_in_collection(
+                collection, outward_identifier
+            ):
+                raise ValueError(
+                    f"Outward identifier {outward_identifier!r} does not exist in collection {collection['name']!r}"
+                )
+            collection["outward_identifier"] = outward_identifier
+
+        server_managed = {}
+        for key, value in (
+            domain.get("collections", {})
+            .get(collection["name"], {})
+            .get("server_managed", {})
+            .items()
+        ):
+            server_managed[key] = value
+        for key, value in domain["general"].get("server_managed", {}).items():
+            server_managed[key] = value
+
+        if server_managed != {}:
+            if not _server_managed_exists_in_collection(collection, server_managed):
+                raise ValueError(
+                    f"{server_managed} references a non-existent path in feature {collection['name']}"
+                )
+            collection["server_managed"] = server_managed
+
+    return yaml.dump(
+        dataset, allow_unicode=True, sort_keys=False, default_flow_style=False
+    )
 
 
 def _cli_main() -> None:  # pragma: no cover
@@ -176,11 +271,12 @@ def _cli_main() -> None:  # pragma: no cover
 
     domain = yaml.safe_load(args.domain.read_text(encoding="utf-8"))
     _validate_domain(domain)
-    domainless_dataset = parse_qms(
+    uml = parse_qms(
         yaml.safe_load(args.uml.read_text(encoding="utf-8")),
         args.dataset_name,
     )
-    args.output.write_text(domainless_dataset, encoding="utf-8")
+    dataset = combine_uml_and_domain(uml, domain)
+    args.output.write_text(dataset, encoding="utf-8")
 
 
 if __name__ == "__main__":  # pragma: no cover

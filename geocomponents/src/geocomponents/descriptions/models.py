@@ -282,6 +282,11 @@ class DatasetDef(BaseModel):
         return self
 
 
+# --------------------------------------------------------------------------
+# Domain document definitions
+# --------------------------------------------------------------------------
+
+
 class DomainGeneralDef(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
