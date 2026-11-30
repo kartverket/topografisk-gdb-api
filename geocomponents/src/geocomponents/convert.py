@@ -1,3 +1,4 @@
+import copy
 import re
 from collections.abc import Callable
 
@@ -293,41 +294,55 @@ def _normalize_identifier(section: dict, normalizer: Callable[[str], str]) -> st
     identifier_parts = section["outward_identifier"].split(".")
     for i, part in enumerate(identifier_parts):
         identifier_parts[i] = normalizer(part)
-    section["outward_identifier"] = ".".join(identifier_parts)
+    return ".".join(identifier_parts)
 
 
-def _normalize_server_managed(section: dict, normalizer: Callable[[str], str]) -> None:
+def _normalize_server_managed(section: dict, normalizer: Callable[[str], str]) -> dict:
+    normalized_server_managed = {}
     for attribute, attribute_type in section["server_managed"].items():
         attribute_parts = attribute.split(".")
         for i, part in enumerate(attribute_parts):
             attribute_parts[i] = normalizer(part)
-        del section["server_managed"][attribute]
-        section["server_managed"][".".join(attribute_parts)] = attribute_type
+        normalized_server_managed[".".join(attribute_parts)] = attribute_type
+    return normalized_server_managed
 
 
 def _normalize_domain(domain: dict, normalizer: Callable[[str], str]) -> dict:
+    normalized_domain = copy.deepcopy(domain)
     if domain.get("general", {}).get("outward_identifier") is not None:
-        _normalize_identifier(domain["general"], normalizer)
+        normalized_domain["general"]["outward_identifier"] = _normalize_identifier(
+            domain["general"], normalizer
+        )
 
-    for _collection_name, collection in domain.get("collections", {}).items():
+    for collection_name, collection in domain.get("collections", {}).items():
         if collection.get("outward_identifier") is not None:
-            _normalize_identifier(collection, normalizer)
+            normalized_domain["collections"][collection_name]["outward_identifier"] = (
+                _normalize_identifier(collection, normalizer)
+            )
 
     if domain.get("general", {}).get("server_managed") is not None:
-        _normalize_server_managed(domain["general"], normalizer)
+        normalized_server_managed = _normalize_server_managed(
+            domain["general"], normalizer
+        )
+        normalized_domain["general"]["server_managed"] = normalized_server_managed
 
-    for _collection_name, collection in domain.get("collections", {}).items():
+    for collection_name, collection in domain.get("collections", {}).items():
         if collection.get("server_managed") is not None:
-            _normalize_server_managed(collection, normalizer)
+            normalized_server_managed = _normalize_server_managed(
+                collection, normalizer
+            )
+            normalized_domain["collections"][collection_name]["server_managed"] = (
+                normalized_server_managed
+            )
 
     for collection_name, _collection in domain.get("collections", {}).items():
         normalized_collection_name = normalizer(collection_name)
         if normalized_collection_name != collection_name:
-            domain["collections"][normalized_collection_name] = domain[
-                "collections"
-            ].pop(collection_name)
+            normalized_domain["collections"][normalized_collection_name] = (
+                normalized_domain["collections"].pop(collection_name)
+            )
 
-    return domain
+    return normalized_domain
 
 
 def _cli_main() -> None:  # pragma: no cover

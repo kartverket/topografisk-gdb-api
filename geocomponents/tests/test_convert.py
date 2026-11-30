@@ -13,7 +13,7 @@ from geocomponents.descriptions.loader import resolve_dataset
 from geocomponents.descriptions.models import DatasetDef
 from geocomponents.descriptions.naming import validate_name
 
-QMS_FILE = Path(__file__).resolve().parents[2] / "UML-schemas" / "FKBBane_50_qms.json"
+QMS_FILE = Path(__file__).resolve().parents[0] / "data" / "FKBBane_50_qms.json"
 DOMAIN_FILE = Path(__file__).resolve().parents[0] / "data" / "domain-fkb-bane.yaml"
 
 
