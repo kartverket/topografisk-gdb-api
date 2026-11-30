@@ -1,41 +1,7 @@
-"""Convert a QMS (SOSI Quality Metadata Schema) JSON file to a geocomponents
-dataset description YAML.
-
-Tested against FKB-format QMS files (FKB-Bane 5.0). FKB-specific conventions:
-- Struct with DAT TypeName "Identifikasjon" → outward_identifier + server_managed versjonId.
-- Field with DAT TypeName "oppdateringsdato" → server_managed timestamp_iso.
-- Geometry GM_Curve → LineString.
-- Norwegian characters in identifiers are transliterated (ø→o, æ→ae, å→a).
-"""
-
-from __future__ import annotations
-
-import re
-import sys
-from pathlib import Path
-
 import yaml
 
-# ---------------------------------------------------------------------------
-# Identifier normalisation
-# ---------------------------------------------------------------------------
-_TRANSLIT = str.maketrans(
-    "øæåØÆÅéèêëàáâäíìîïóòôöúùûü",
-    "oaeOAEeeeeaaaaiiiioooouuuu",
-)
-
-
-def _safe_id(raw: str) -> str:
-    """Lowercase and transliterate Norwegian characters for legacy QMS output.
-
-    Non-ASCII characters that remain after transliteration are replaced with
-    underscores. The result is capped at 40 characters.
-    """
-    s = raw.translate(_TRANSLIT).lower()
-    s = re.sub(r"[^a-z0-9_]", "_", s)
-    s = s.lstrip("0123456789_") or "x"
-    return s[:40]
-
+from geocomponents.descriptions.models import DomainDef
+from geocomponents.descriptions.naming import validate_name
 
 # ---------------------------------------------------------------------------
 # Type mappings
@@ -60,18 +26,12 @@ _GM_TO_GEOCOMPONENTS: dict[str, str] = {
     "GM_MultiSurface": "MultiPolygon",
 }
 
-# DAT TypeName → scalar server_managed token for top-level fields.
-_DAT_SCALAR_SERVER_MANAGED: dict[str, str] = {
-    "oppdateringsdato": "timestamp_iso",
-}
-
-# DAT TypeName that triggers the FKB outward_identifier / versjonId convention.
-_FKB_IDENTIFIKASJON_TYPENAME = "Identifikasjon"
-
 
 # ---------------------------------------------------------------------------
-# Core conversion helpers
+# QMS conversion helpers
 # ---------------------------------------------------------------------------
+
+
 def _build_dat_lookup(data: dict) -> dict[str, dict]:
     """UUID → DAT entry map for fast lookup."""
     return {entry["UUID"]: entry for entry in data.get("DefaultAttributeTypes", [])}
@@ -88,13 +48,13 @@ def _convert_attr(
     Codelists discovered are registered into *codelists* (keyed by name, deduped).
     """
     qms_type = attr.get("Type", "")
-    name = _safe_id(attr["Name"])
+    name = validate_name(attr["Name"])
     required = attr.get("MultiplicityMin", 0) >= 1
 
     if qms_type == "CodeList":
         dat = dat_by_uuid.get(attr.get("UUID", ""))
         if dat and dat.get("CodeList"):
-            cl_name = _safe_id(dat["TypeName"])
+            cl_name = validate_name(dat["TypeName"])
             if cl_name not in codelists:
                 codelists[cl_name] = {
                     "name": cl_name,
@@ -133,10 +93,9 @@ def _convert_feature_type(
     ft: dict,
     dat_by_uuid: dict[str, dict],
     codelists: dict[str, dict],
-    has_z: bool,
 ) -> dict:
     """Convert one QMS FeatureType to a geocomponents collection dict."""
-    coll_name = _safe_id(ft["Name"])
+    coll_name = validate_name(ft["Name"])
     description = ft.get("Description", "")
 
     geo_types = ft.get("GeometryTypes", [])
@@ -148,31 +107,6 @@ def _convert_feature_type(
     server_managed: dict[str, str] = {}
 
     for attr in ft.get("AttributeTypes", []):
-        qms_type = attr.get("Type", "")
-        attr_name = _safe_id(attr["Name"])
-        dat = dat_by_uuid.get(attr.get("UUID", ""))
-
-        # Top-level scalar fields managed by the server (e.g. oppdateringsdato).
-        if dat and dat.get("TypeName") in _DAT_SCALAR_SERVER_MANAGED:
-            server_managed[attr_name] = _DAT_SCALAR_SERVER_MANAGED[dat["TypeName"]]
-            fld = _convert_attr(attr, dat_by_uuid, codelists)
-            if fld:
-                fields.append(fld)
-            continue
-
-        # FKB Identifikasjon struct → outward_identifier + server_managed versjonid.
-        if (
-            qms_type == "Struct"
-            and dat
-            and dat.get("TypeName") == _FKB_IDENTIFIKASJON_TYPENAME
-        ):
-            outward_identifier = f"{attr_name}.lokalid"
-            server_managed[f"{attr_name}.versjonid"] = "timestamp_iso"
-            fld = _convert_attr(attr, dat_by_uuid, codelists)
-            if fld:
-                fields.append(fld)
-            continue
-
         fld = _convert_attr(attr, dat_by_uuid, codelists)
         if fld:
             fields.append(fld)
@@ -181,7 +115,7 @@ def _convert_feature_type(
         "name": coll_name,
         "title": ft["Name"],
         "description": description,
-        "geometry": {"type": geom_type, "has_z": has_z},
+        "geometry": {"type": geom_type},
     }
     if outward_identifier:
         coll["outward_identifier"] = outward_identifier
@@ -191,64 +125,162 @@ def _convert_feature_type(
     return coll
 
 
-# ---------------------------------------------------------------------------
-# Public API
-# ---------------------------------------------------------------------------
-def convert_qms(data: dict, dataset_name: str, srid: int, has_z: bool) -> str:
-    """Convert a QMS schema dict to a geocomponents dataset YAML string."""
+def parse_qms(data: dict, dataset_name: str) -> dict:
     dat_by_uuid = _build_dat_lookup(data)
     codelists: dict[str, dict] = {}
     collections = []
 
     for ft in data.get("FeatureTypes", []):
-        collections.append(_convert_feature_type(ft, dat_by_uuid, codelists, has_z))
+        collections.append(_convert_feature_type(ft, dat_by_uuid, codelists))
 
     obj_katalog = data.get("Objektkatalog", {})
     title = obj_katalog.get("ObjektkatalogFullstendigNavn") or dataset_name
     version = obj_katalog.get("Versjon", "")
     description = f"{title} {version}".strip() if version else title
 
-    dataset: dict = {
+    return {
         "name": dataset_name,
-        "srid": srid,
         "title": title,
         "description": description,
         "collections": collections,
         "codelists": list(codelists.values()),
     }
+
+
+def _validate_domain(domain: dict) -> None:
+    validated_model = DomainDef.model_validate(domain)
+    if validated_model:
+        print("Domain validated successfully.")  # noqa: T201
+
+
+def _outward_identifier_exists_in_collection(
+    collection: dict, outward_identifier: str
+) -> bool:
+    outward_identifier_array = outward_identifier.split(".")
+    for attribute in collection["fields"]:
+        if len(outward_identifier_array) > 1:
+            if (
+                attribute["name"] == outward_identifier_array[0]
+                and "fields" in attribute
+                and any(
+                    sub_attr["name"] == outward_identifier_array[1]
+                    for sub_attr in attribute["fields"]
+                )
+            ):
+                return True
+        elif (
+            len(outward_identifier_array) == 1
+            and attribute["name"] == outward_identifier_array[0]
+        ):
+            return True
+    return False
+
+
+def _server_managed_exists_in_collection(
+    collection: dict, server_managed: dict
+) -> bool:
+    server_managed_list = []
+    for key in server_managed:
+        server_managed_list.append(key.split("."))
+
+    server_managed_present = [False] * len(server_managed_list)
+    for i, key in enumerate(server_managed_list):
+        for attribute in collection["fields"]:
+            if len(key) > 1:
+                if (
+                    attribute["name"] == key[0]
+                    and "fields" in attribute
+                    and any(
+                        sub_attr["name"] == key[1] for sub_attr in attribute["fields"]
+                    )
+                ):
+                    server_managed_present[i] = True
+                    break
+            elif len(key) == 1 and attribute["name"] == key[0]:
+                server_managed_present[i] = True
+                break
+
+    return all(server_managed_present)
+
+
+def combine_uml_and_domain(uml: dict, domain: dict) -> str:
+
+    dataset = uml
+
+    dataset["srid"] = domain["general"]["srid"]
+
+    for collection in dataset.get("collections", []):
+        collection["geometry"]["has_z"] = domain["general"]["has_z"]
+
+        outward_identifier = (
+            domain["general"].get("outward_identifier")
+            if domain["general"].get("outward_identifier")
+            else domain.get("collections", {})
+            .get(collection["name"], {})
+            .get("outward_identifier")
+        )
+        if outward_identifier:
+            if not _outward_identifier_exists_in_collection(
+                collection, outward_identifier
+            ):
+                raise ValueError(
+                    f"Outward identifier {outward_identifier!r} does not exist in collection {collection['name']!r}"
+                )
+            collection["outward_identifier"] = outward_identifier
+
+        server_managed = {}
+        for key, value in (
+            domain.get("collections", {})
+            .get(collection["name"], {})
+            .get("server_managed", {})
+            .items()
+        ):
+            server_managed[key] = value
+        for key, value in domain["general"].get("server_managed", {}).items():
+            server_managed[key] = value
+
+        if server_managed != {}:
+            if not _server_managed_exists_in_collection(collection, server_managed):
+                raise ValueError(
+                    f"{server_managed} references a non-existent path in feature {collection['name']}"
+                )
+            collection["server_managed"] = server_managed
+
     return yaml.dump(
         dataset, allow_unicode=True, sort_keys=False, default_flow_style=False
     )
 
 
-# ---------------------------------------------------------------------------
-# CLI entry point  (python -m geocomponents.convert or via typer in cli.py)
-# ---------------------------------------------------------------------------
 def _cli_main() -> None:  # pragma: no cover
     import argparse
-    import json
+    from pathlib import Path
 
     parser = argparse.ArgumentParser(
         description="Convert a QMS JSON schema to a geocomponents dataset YAML."
     )
-    parser.add_argument("input", type=Path, help="QMS JSON input file")
-    parser.add_argument("output", type=Path, help="YAML output file")
-    parser.add_argument("--dataset-name", required=True, help="Dataset identifier")
+    parser.add_argument("--uml", required=True, type=Path, help="QMS JSON input file")
     parser.add_argument(
-        "--srid", type=int, default=4326, help="Geometry SRID (default: 4326)"
+        "--domain", required=True, type=Path, help="Domain YAML input file"
     )
+    parser.add_argument("--output", required=True, type=Path, help="YAML output file")
     parser.add_argument(
-        "--has-z",
-        type=bool,
-        default=True,
-        help="Geometries has z coordinates (default True)",
+        "--dataset-name", required=True, help="Dataset identifier (SafeIdentifier)"
     )
+
     args = parser.parse_args()
 
-    data = json.loads(args.input.read_text(encoding="utf-8"))
-    yaml_str = convert_qms(data, args.dataset_name, srid=args.srid, has_z=args.has_z)
-    args.output.write_text(yaml_str, encoding="utf-8")
-    sys.stderr.write(f"Written: {args.output}\n")
+    domain = yaml.safe_load(args.domain.read_text(encoding="utf-8"))
+    _validate_domain(domain)
+    uml = parse_qms(
+        yaml.safe_load(args.uml.read_text(encoding="utf-8")),
+        args.dataset_name,
+    )
+    uml_yaml = yaml.dump(
+        uml, allow_unicode=True, sort_keys=False, default_flow_style=False
+    )
+    args.output.write_text(uml_yaml, encoding="utf-8")
+    # dataset = combine_uml_and_domain(uml, domain)
+    # args.output.write_text(dataset, encoding="utf-8")
 
 
 if __name__ == "__main__":  # pragma: no cover

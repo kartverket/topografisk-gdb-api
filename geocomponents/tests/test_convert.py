@@ -8,11 +8,12 @@ from pathlib import Path
 import pytest
 import yaml
 
-from geocomponents.convert import _safe_id, convert_qms
+from geocomponents.convert import combine_uml_and_domain
 from geocomponents.descriptions.loader import resolve_dataset
 from geocomponents.descriptions.models import DatasetDef
 
 QMS_FILE = Path(__file__).resolve().parents[2] / "UML-schemas" / "FKBBane_50_qms.json"
+DOMAIN_FILE = Path(__file__).resolve().parents[0] / "data" / "domain-fkb-bane.yaml"
 
 
 @pytest.fixture(scope="module")
@@ -22,27 +23,9 @@ def qms_data():
 
 @pytest.fixture(scope="module")
 def converted(qms_data):
-    from geocomponents.convert import convert_qms
+    from geocomponents.convert import parse_qms
 
-    return yaml.safe_load(convert_qms(qms_data, "fkb_bane", 4326, True))
-
-
-# --------------------------------------------------------------------------
-# _safe_id: Norwegian character transliteration
-# --------------------------------------------------------------------------
-
-
-def test_safe_id_transliterates_o_with_stroke():
-    """Pre-code suspect: ø must become 'o' so the name passes SafeIdentifier."""
-
-    assert _safe_id("nøyaktighet") == "noyaktighet"
-
-
-def test_safe_id_transliterates_capital_o_with_stroke_and_lowercases():
-    """Pre-code suspect: Ø must become 'o' (lowercase after transliteration)."""
-
-    assert _safe_id("datafangstmetodeHøyde") == "datafangstmetodehoyde"
-    assert _safe_id("høydereferanse") == "hoydereferanse"
+    return parse_qms(qms_data, "fkb_bane")
 
 
 # --------------------------------------------------------------------------
@@ -57,11 +40,6 @@ def test_convert_produces_two_collections(converted):
     names = {c["name"] for c in converted["collections"]}
     assert "jernbaneplattformkant" in names
     assert "spormidt" in names
-
-
-def test_convert_declares_srid_once_for_the_dataset(converted):
-    assert converted["srid"] == 4326
-    assert all("srid" not in coll["geometry"] for coll in converted["collections"])
 
 
 # --------------------------------------------------------------------------
@@ -137,7 +115,13 @@ def test_convert_output_validates_as_geocomponents_dataset(qms_data):
     """Pre-code suspect (integration): the YAML must parse and resolve without
     error through the full description pipeline."""
 
-    yaml_str = convert_qms(qms_data, "fkb_bane", 4326, True)
+    from geocomponents.convert import parse_qms
+
+    parsed_qms = parse_qms(qms_data, "fkb_bane")
+
+    yaml_str = combine_uml_and_domain(
+        parsed_qms, yaml.safe_load(DOMAIN_FILE.read_text(encoding="utf-8"))
+    )
     dataset = DatasetDef.model_validate(yaml.safe_load(yaml_str))
     resolved = resolve_dataset(dataset)
     assert len(resolved.collections) == 2
