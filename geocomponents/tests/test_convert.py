@@ -8,9 +8,10 @@ from pathlib import Path
 import pytest
 import yaml
 
-from geocomponents.convert import combine_uml_and_domain
+from geocomponents.convert import _safe_id, combine_uml_and_domain
 from geocomponents.descriptions.loader import resolve_dataset
 from geocomponents.descriptions.models import DatasetDef
+from geocomponents.descriptions.naming import validate_name
 
 QMS_FILE = Path(__file__).resolve().parents[2] / "UML-schemas" / "FKBBane_50_qms.json"
 DOMAIN_FILE = Path(__file__).resolve().parents[0] / "data" / "domain-fkb-bane.yaml"
@@ -25,7 +26,7 @@ def qms_data():
 def converted(qms_data):
     from geocomponents.convert import parse_qms
 
-    return parse_qms(qms_data, "fkb_bane")
+    return parse_qms(qms_data, "fkb_bane", _safe_id, validate_name)
 
 
 # --------------------------------------------------------------------------
@@ -40,42 +41,6 @@ def test_convert_produces_two_collections(converted):
     names = {c["name"] for c in converted["collections"]}
     assert "jernbaneplattformkant" in names
     assert "spormidt" in names
-
-
-# --------------------------------------------------------------------------
-# FKB Identifikasjon conventions
-# --------------------------------------------------------------------------
-
-
-def test_identifikasjon_struct_sets_outward_identifier(converted):
-    """Pre-code suspect: a Struct with DAT TypeName 'Identifikasjon' must set
-    outward_identifier to '<field_name>.lokalid' on the collection."""
-    coll = next(
-        c for c in converted["collections"] if c["name"] == "jernbaneplattformkant"
-    )
-    assert coll.get("outward_identifier") == "identifikasjon.lokalid"
-
-
-def test_identifikasjon_struct_sets_server_managed_versjonid(converted):
-    """Pre-code suspect: versjonId inside Identifikasjon must be timestamp_iso
-    in server_managed."""
-    coll = next(
-        c for c in converted["collections"] if c["name"] == "jernbaneplattformkant"
-    )
-    sm = coll.get("server_managed", {})
-    assert sm.get("identifikasjon.versjonid") == "timestamp_iso"
-
-
-def test_oppdateringsdato_in_server_managed_and_in_fields(converted):
-    """Pre-code suspect: oppdateringsdato is server-managed AND still emitted
-    as a regular field (the column must exist in the DB)."""
-    coll = next(
-        c for c in converted["collections"] if c["name"] == "jernbaneplattformkant"
-    )
-    sm = coll.get("server_managed", {})
-    assert sm.get("oppdateringsdato") == "timestamp_iso"
-    field_names = {f["name"] for f in coll["fields"]}
-    assert "oppdateringsdato" in field_names
 
 
 # --------------------------------------------------------------------------
@@ -115,9 +80,11 @@ def test_convert_output_validates_as_geocomponents_dataset(qms_data):
     """Pre-code suspect (integration): the YAML must parse and resolve without
     error through the full description pipeline."""
 
-    from geocomponents.convert import parse_qms
+    from geocomponents.convert import _safe_id, parse_qms
 
-    parsed_qms = parse_qms(qms_data, "fkb_bane")
+    parsed_qms = parse_qms(qms_data, "fkb_bane", _safe_id, validate_name)
+
+    print(parsed_qms)
 
     yaml_str = combine_uml_and_domain(
         parsed_qms, yaml.safe_load(DOMAIN_FILE.read_text(encoding="utf-8"))

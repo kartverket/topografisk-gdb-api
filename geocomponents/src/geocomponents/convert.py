@@ -1,7 +1,31 @@
+import re
+from collections.abc import Callable
+
 import yaml
 
 from geocomponents.descriptions.models import DomainDef
 from geocomponents.descriptions.naming import validate_name
+
+# ---------------------------------------------------------------------------
+# Identifier normalisation
+# ---------------------------------------------------------------------------
+_TRANSLIT = str.maketrans(
+    "øæåØÆÅ",
+    "oeaOEA",
+)
+
+
+def _safe_id(raw: str) -> str:
+    """Lowercase and transliterate Norwegian characters for legacy QMS output.
+
+    Non-ASCII characters that remain after transliteration are replaced with
+    underscores. The result is capped at 40 characters.
+    """
+    s = raw.translate(_TRANSLIT).lower()
+    s = re.sub(r"[^a-z0-9_]", "_", s)
+    s = s.lstrip("0123456789_") or "x"
+    return s[:40]
+
 
 # ---------------------------------------------------------------------------
 # Type mappings
@@ -41,6 +65,8 @@ def _convert_attr(
     attr: dict,
     dat_by_uuid: dict[str, dict],
     codelists: dict[str, dict],  # name → codelist dict; mutated
+    normalizer: Callable[[str], str],
+    validator: Callable[[str], str],
 ) -> dict | None:
     """Convert one QMS AttributeType entry to a geocomponents field dict.
 
@@ -48,13 +74,15 @@ def _convert_attr(
     Codelists discovered are registered into *codelists* (keyed by name, deduped).
     """
     qms_type = attr.get("Type", "")
-    name = validate_name(attr["Name"])
+    name = normalizer(attr["Name"])
+    name = validator(name)
     required = attr.get("MultiplicityMin", 0) >= 1
 
     if qms_type == "CodeList":
         dat = dat_by_uuid.get(attr.get("UUID", ""))
         if dat and dat.get("CodeList"):
-            cl_name = validate_name(dat["TypeName"])
+            cl_name = normalizer(dat["TypeName"])
+            cl_name = validator(cl_name)
             if cl_name not in codelists:
                 codelists[cl_name] = {
                     "name": cl_name,
@@ -71,7 +99,7 @@ def _convert_attr(
         sub_attrs = attr.get("AttributeTypes", [])
         sub_fields = []
         for sub in sub_attrs:
-            sf = _convert_attr(sub, dat_by_uuid, codelists)
+            sf = _convert_attr(sub, dat_by_uuid, codelists, normalizer, validator)
             if sf:
                 sub_fields.append(sf)
         fld = {"name": name, "type": "object"}
@@ -93,9 +121,12 @@ def _convert_feature_type(
     ft: dict,
     dat_by_uuid: dict[str, dict],
     codelists: dict[str, dict],
+    normalizer: Callable[[str], str],
+    validator: Callable[[str], str],
 ) -> dict:
     """Convert one QMS FeatureType to a geocomponents collection dict."""
-    coll_name = validate_name(ft["Name"])
+    coll_name = normalizer(ft["Name"])
+    coll_name = validator(coll_name)
     description = ft.get("Description", "")
 
     geo_types = ft.get("GeometryTypes", [])
@@ -107,7 +138,7 @@ def _convert_feature_type(
     server_managed: dict[str, str] = {}
 
     for attr in ft.get("AttributeTypes", []):
-        fld = _convert_attr(attr, dat_by_uuid, codelists)
+        fld = _convert_attr(attr, dat_by_uuid, codelists, normalizer, validator)
         if fld:
             fields.append(fld)
 
@@ -125,13 +156,20 @@ def _convert_feature_type(
     return coll
 
 
-def parse_qms(data: dict, dataset_name: str) -> dict:
+def parse_qms(
+    data: dict,
+    dataset_name: str,
+    normalizer: Callable[[str], str],
+    validator: Callable[[str], str],
+) -> dict:
     dat_by_uuid = _build_dat_lookup(data)
     codelists: dict[str, dict] = {}
     collections = []
 
     for ft in data.get("FeatureTypes", []):
-        collections.append(_convert_feature_type(ft, dat_by_uuid, codelists))
+        collections.append(
+            _convert_feature_type(ft, dat_by_uuid, codelists, normalizer, validator)
+        )
 
     obj_katalog = data.get("Objektkatalog", {})
     title = obj_katalog.get("ObjektkatalogFullstendigNavn") or dataset_name
@@ -251,6 +289,47 @@ def combine_uml_and_domain(uml: dict, domain: dict) -> str:
     )
 
 
+def _normalize_identifier(section: dict, normalizer: Callable[[str], str]) -> str:
+    identifier_parts = section["outward_identifier"].split(".")
+    for i, part in enumerate(identifier_parts):
+        identifier_parts[i] = normalizer(part)
+    section["outward_identifier"] = ".".join(identifier_parts)
+
+
+def _normalize_server_managed(section: dict, normalizer: Callable[[str], str]) -> None:
+    for attribute, attribute_type in section["server_managed"].items():
+        attribute_parts = attribute.split(".")
+        for i, part in enumerate(attribute_parts):
+            attribute_parts[i] = normalizer(part)
+        del section["server_managed"][attribute]
+        section["server_managed"][".".join(attribute_parts)] = attribute_type
+
+
+def _normalize_domain(domain: dict, normalizer: Callable[[str], str]) -> dict:
+    if domain.get("general", {}).get("outward_identifier") is not None:
+        _normalize_identifier(domain["general"], normalizer)
+
+    for _collection_name, collection in domain.get("collections", {}).items():
+        if collection.get("outward_identifier") is not None:
+            _normalize_identifier(collection, normalizer)
+
+    if domain.get("general", {}).get("server_managed") is not None:
+        _normalize_server_managed(domain["general"], normalizer)
+
+    for _collection_name, collection in domain.get("collections", {}).items():
+        if collection.get("server_managed") is not None:
+            _normalize_server_managed(collection, normalizer)
+
+    for collection_name, _collection in domain.get("collections", {}).items():
+        normalized_collection_name = normalizer(collection_name)
+        if normalized_collection_name != collection_name:
+            domain["collections"][normalized_collection_name] = domain[
+                "collections"
+            ].pop(collection_name)
+
+    return domain
+
+
 def _cli_main() -> None:  # pragma: no cover
     import argparse
     from pathlib import Path
@@ -270,10 +349,13 @@ def _cli_main() -> None:  # pragma: no cover
     args = parser.parse_args()
 
     domain = yaml.safe_load(args.domain.read_text(encoding="utf-8"))
+    domain = _normalize_domain(domain, _safe_id)
     _validate_domain(domain)
     uml = parse_qms(
         yaml.safe_load(args.uml.read_text(encoding="utf-8")),
         args.dataset_name,
+        _safe_id,
+        validate_name,
     )
     uml_yaml = yaml.dump(
         uml, allow_unicode=True, sort_keys=False, default_flow_style=False
