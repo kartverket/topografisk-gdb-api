@@ -224,10 +224,8 @@ def test_domain_collections_missing_from_uml(converted, fkb_bane_domain):
 def test_invalid_qms_name(fkb_bane_domain):
     qms_data = json.loads(FKB_BANE_QMS_FILE.read_text(encoding="utf-8"))
     qms_data["Objektkatalog"]["Kortnavn"] = "iñváliþ naμε"
-    dataset = combine_uml_and_domain(parse_qms(qms_data, _safe_id), fkb_bane_domain)
-    print(dataset["name"])
     with pytest.raises(
         ValueError,
         match="name must start with a letter or underscore, contain only ASCII letters, digits, underscores or æøå, and fit in 40 UTF-8 bytes",
     ):
-        DatasetDef.model_validate(dataset)
+        combine_uml_and_domain(parse_qms(qms_data, _safe_id), fkb_bane_domain)

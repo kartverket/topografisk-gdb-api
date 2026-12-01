@@ -287,6 +287,8 @@ def combine_uml_and_domain(uml: dict, domain: dict) -> dict:
                 )
             collection["server_managed"] = server_managed
 
+    DatasetDef.model_validate(dataset)
+
     return dataset
 
 
@@ -368,7 +370,6 @@ def _cli_main() -> None:  # pragma: no cover
         _safe_id,
     )
     dataset = combine_uml_and_domain(uml, domain)
-    DatasetDef.model_validate(dataset)
     args.output.write_text(
         yaml.dump(
             dataset, allow_unicode=True, sort_keys=False, default_flow_style=False
