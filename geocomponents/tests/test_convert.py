@@ -18,8 +18,8 @@ from geocomponents.descriptions.loader import resolve_dataset
 from geocomponents.descriptions.models import DatasetDef
 from geocomponents.descriptions.naming import validate_name
 
-QMS_FILE = Path(__file__).resolve().parents[0] / "data" / "FKBBane_50_qms.json"
-PARSED_QMS_FKB_BANE = (
+FKB_BANE_QMS_FILE = Path(__file__).resolve().parents[0] / "data" / "FKBBane_50_qms.json"
+FKB_BANE_PARSED_QMS = (
     Path(__file__).resolve().parents[0] / "data" / "parsed_qms_fkb_bane.yaml"
 )
 FKB_BANE_DOMAIN_FILE = (
@@ -33,14 +33,12 @@ FKB_BANE_DATASET_FILE = (
 
 @pytest.fixture(scope="module")
 def qms_data():
-    return json.loads(QMS_FILE.read_text(encoding="utf-8"))
+    return json.loads(FKB_BANE_QMS_FILE.read_text(encoding="utf-8"))
 
 
 @pytest.fixture(scope="module")
-def converted(qms_data):
-    from geocomponents.convert import parse_qms
-
-    return parse_qms(qms_data, "fkb_bane", _safe_id, validate_name)
+def converted():
+    return yaml.safe_load(FKB_BANE_PARSED_QMS.read_text(encoding="utf-8"))
 
 
 @pytest.fixture(scope="module")
@@ -73,9 +71,11 @@ def test_convert_produces_two_collections(converted):
 
 
 def test_parse_qms_produces_expected_structure(converted):
-    expected_yaml_str = PARSED_QMS_FKB_BANE.read_text(encoding="utf-8")
-    expected_yaml = yaml.safe_load(expected_yaml_str)
-    assert converted == expected_yaml
+    from geocomponents.convert import parse_qms
+
+    qms_data = yaml.safe_load(FKB_BANE_QMS_FILE.read_text(encoding="utf-8"))
+    actual = parse_qms(qms_data, "fkb_bane", _safe_id, validate_name)
+    assert actual == converted
 
 
 # --------------------------------------------------------------------------
