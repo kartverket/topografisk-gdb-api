@@ -242,7 +242,18 @@ def _server_managed_exists_in_collection(
     return all(server_managed_present)
 
 
+def _find_domain_collections_not_in_uml(uml: dict, domain: dict) -> list[str]:
+    domain_collections = domain.get("collections", {})
+    uml_collections = {collection["name"] for collection in uml.get("collections", [])}
+    return [name for name in domain_collections if name not in uml_collections]
+
+
 def combine_uml_and_domain(uml: dict, domain: dict) -> str:
+    missing_collections = _find_domain_collections_not_in_uml(uml, domain)
+    if missing_collections:
+        raise ValueError(
+            f"Some domain collections do not exist in the UML: {missing_collections}"
+        )
 
     dataset = uml
 
@@ -372,12 +383,8 @@ def _cli_main() -> None:  # pragma: no cover
         _safe_id,
         validate_name,
     )
-    uml_yaml = yaml.dump(
-        uml, allow_unicode=True, sort_keys=False, default_flow_style=False
-    )
-    args.output.write_text(uml_yaml, encoding="utf-8")
-    # dataset = combine_uml_and_domain(uml, domain)
-    # args.output.write_text(dataset, encoding="utf-8")
+    dataset = combine_uml_and_domain(uml, domain)
+    args.output.write_text(dataset, encoding="utf-8")
 
 
 if __name__ == "__main__":  # pragma: no cover

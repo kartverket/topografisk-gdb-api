@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 
 import pytest
@@ -47,8 +48,13 @@ def dataset():
 
 
 @pytest.fixture(scope="function")
-def domain():
+def test_domain():
     return yaml.safe_load(TEST_DOMAIN_FILE.read_text(encoding="utf-8"))
+
+
+@pytest.fixture(scope="function")
+def fkb_bane_domain():
+    return yaml.safe_load(FKB_BANE_DOMAIN_FILE.read_text(encoding="utf-8"))
 
 
 # --------------------------------------------------------------------------
@@ -111,36 +117,42 @@ def test_shared_codelist_not_duplicated(converted):
 # --------------------------------------------------------------------------
 
 
-def test_reject_domain_without_general(domain):
-    del domain["general"]
+def test_reject_domain_without_general(test_domain):
+    del test_domain["general"]
     with pytest.raises(ValueError):  # noqa PT011
-        _validate_domain(domain)
+        _validate_domain(test_domain)
 
 
-def test_reject_duplicate_server_managed_fields(domain):
-    domain["general"]["server_managed"]["metadata.versjon"] = "irrelevant_dummy_value"
+def test_reject_duplicate_server_managed_fields(test_domain):
+    test_domain["general"]["server_managed"]["metadata.versjon"] = (
+        "irrelevant_dummy_value"
+    )
     with pytest.raises(ValueError):  # noqa PT011
-        _validate_domain(domain)
+        _validate_domain(test_domain)
 
 
-def test_reject_outward_identifier_in_general_and_collections(domain):
-    domain["general"]["outward_identifier"] = "irrelevant_dummy_value"
+def test_reject_outward_identifier_in_general_and_collections(test_domain):
+    test_domain["general"]["outward_identifier"] = "irrelevant_dummy_value"
     with pytest.raises(ValueError):  # noqa PT011
-        _validate_domain(domain)
+        _validate_domain(test_domain)
 
 
-def test_domain_identifier_normalization(domain):
-    domain["collections"]["linjeobjekt"]["outward_identifier"] = "iDeNtIfIkAsJoN.ID"
-    normalized_domain = _normalize_domain(domain, _safe_id)
+def test_domain_identifier_normalization(test_domain):
+    test_domain["collections"]["linjeobjekt"]["outward_identifier"] = (
+        "iDeNtIfIkAsJoN.ID"
+    )
+    normalized_domain = _normalize_domain(test_domain, _safe_id)
     assert (
         normalized_domain["collections"]["linjeobjekt"]["outward_identifier"]
         == "identifikasjon.id"
     )
 
 
-def test_domain_server_managed_normalization(domain):
-    domain["general"]["server_managed"]["UnNormalized.Key"] = "irrelevant_dummy_value"
-    normalized_domain = _normalize_domain(domain, _safe_id)
+def test_domain_server_managed_normalization(test_domain):
+    test_domain["general"]["server_managed"]["UnNormalized.Key"] = (
+        "irrelevant_dummy_value"
+    )
+    normalized_domain = _normalize_domain(test_domain, _safe_id)
     assert (
         normalized_domain["general"]["server_managed"].get("UnNormalized.Key") is None
     )
@@ -173,7 +185,20 @@ def test_convert_output_validates_as_geocomponents_dataset(qms_data):
     assert len(resolved.collections) == 2
 
 
-def test_uml_and_domain_combination(dataset, converted):
-    fkb_bane_domain = yaml.safe_load(FKB_BANE_DOMAIN_FILE.read_text(encoding="utf-8"))
+def test_uml_and_domain_combination(dataset, converted, fkb_bane_domain):
     actual = combine_uml_and_domain(converted, fkb_bane_domain)
     assert yaml.safe_load(actual) == dataset
+
+
+def test_domain_collections_missing_from_uml(converted, fkb_bane_domain):
+    fkb_bane_domain["collections"] = {
+        "missing_collection": {"server_managed": {"oppdateringsdato": "timestamp_iso"}}
+    }
+
+    with pytest.raises(
+        ValueError,
+        match=re.escape(
+            "Some domain collections do not exist in the UML: ['missing_collection']"
+        ),
+    ):
+        combine_uml_and_domain(converted, fkb_bane_domain)
