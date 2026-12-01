@@ -14,6 +14,7 @@ from geocomponents.convert import (
     _safe_id,
     _validate_domain,
     combine_uml_and_domain,
+    parse_qms,
 )
 from geocomponents.descriptions.loader import resolve_dataset
 from geocomponents.descriptions.models import DatasetDef
@@ -77,10 +78,8 @@ def test_convert_produces_two_collections(converted):
 
 
 def test_parse_qms_produces_expected_structure(converted):
-    from geocomponents.convert import parse_qms
-
     qms_data = yaml.safe_load(FKB_BANE_QMS_FILE.read_text(encoding="utf-8"))
-    actual = parse_qms(qms_data, "fkb_bane", _safe_id, validate_name)
+    actual = parse_qms(qms_data, _safe_id, validate_name)
     assert actual == converted
 
 
@@ -177,9 +176,7 @@ def test_convert_output_validates_as_geocomponents_dataset(qms_data):
     """Pre-code suspect (integration): the YAML must parse and resolve without
     error through the full description pipeline."""
 
-    from geocomponents.convert import _safe_id, parse_qms
-
-    parsed_qms = parse_qms(qms_data, "fkb_bane", _safe_id, validate_name)
+    parsed_qms = parse_qms(qms_data, _safe_id, validate_name)
 
     print(parsed_qms)
 

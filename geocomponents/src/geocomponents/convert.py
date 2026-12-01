@@ -159,7 +159,6 @@ def _convert_feature_type(
 
 def parse_qms(
     data: dict,
-    dataset_name: str,
     normalizer: Callable[[str], str],
     validator: Callable[[str], str],
 ) -> dict:
@@ -172,13 +171,15 @@ def parse_qms(
             _convert_feature_type(ft, dat_by_uuid, codelists, normalizer, validator)
         )
 
-    obj_katalog = data.get("Objektkatalog", {})
-    title = obj_katalog.get("ObjektkatalogFullstendigNavn") or dataset_name
+    obj_katalog: dict = data.get("Objektkatalog", {})
+    title = obj_katalog.get("ObjektkatalogFullstendigNavn") or obj_katalog.get(
+        "Kortnavn"
+    )
     version = obj_katalog.get("Versjon", "")
     description = f"{title} {version}".strip() if version else title
 
     return {
-        "name": dataset_name,
+        "name": normalizer(obj_katalog.get("Kortnavn")),
         "title": title,
         "description": description,
         "collections": collections,
@@ -368,9 +369,6 @@ def _cli_main() -> None:  # pragma: no cover
         "--domain", required=True, type=Path, help="Domain YAML input file"
     )
     parser.add_argument("--output", required=True, type=Path, help="YAML output file")
-    parser.add_argument(
-        "--dataset-name", required=True, help="Dataset identifier (SafeIdentifier)"
-    )
 
     args = parser.parse_args()
 
@@ -379,7 +377,6 @@ def _cli_main() -> None:  # pragma: no cover
     _validate_domain(domain)
     uml = parse_qms(
         yaml.safe_load(args.uml.read_text(encoding="utf-8")),
-        args.dataset_name,
         _safe_id,
         validate_name,
     )
