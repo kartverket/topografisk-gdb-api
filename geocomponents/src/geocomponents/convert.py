@@ -1,11 +1,9 @@
 import copy
-import re
 from collections.abc import Callable
 
 import yaml
 
-from geocomponents.descriptions.models import DomainDef
-from geocomponents.descriptions.naming import validate_name
+from geocomponents.descriptions.models import DatasetDef, DomainDef
 
 # ---------------------------------------------------------------------------
 # Identifier normalisation
@@ -23,8 +21,6 @@ def _safe_id(raw: str) -> str:
     underscores. The result is capped at 40 characters.
     """
     s = raw.translate(_TRANSLIT).lower()
-    s = re.sub(r"[^a-z0-9_]", "_", s)
-    s = s.lstrip("0123456789_") or "x"
     return s[:40]
 
 
@@ -67,7 +63,6 @@ def _convert_attr(
     dat_by_uuid: dict[str, dict],
     codelists: dict[str, dict],  # name → codelist dict; mutated
     normalizer: Callable[[str], str],
-    validator: Callable[[str], str],
 ) -> dict | None:
     """Convert one QMS AttributeType entry to a geocomponents field dict.
 
@@ -76,14 +71,12 @@ def _convert_attr(
     """
     qms_type = attr.get("Type", "")
     name = normalizer(attr["Name"])
-    name = validator(name)
     required = attr.get("MultiplicityMin", 0) >= 1
 
     if qms_type == "CodeList":
         dat = dat_by_uuid.get(attr.get("UUID", ""))
         if dat and dat.get("CodeList"):
             cl_name = normalizer(dat["TypeName"])
-            cl_name = validator(cl_name)
             if cl_name not in codelists:
                 codelists[cl_name] = {
                     "name": cl_name,
@@ -100,7 +93,7 @@ def _convert_attr(
         sub_attrs = attr.get("AttributeTypes", [])
         sub_fields = []
         for sub in sub_attrs:
-            sf = _convert_attr(sub, dat_by_uuid, codelists, normalizer, validator)
+            sf = _convert_attr(sub, dat_by_uuid, codelists, normalizer)
             if sf:
                 sub_fields.append(sf)
         fld = {"name": name, "type": "object"}
@@ -123,11 +116,9 @@ def _convert_feature_type(
     dat_by_uuid: dict[str, dict],
     codelists: dict[str, dict],
     normalizer: Callable[[str], str],
-    validator: Callable[[str], str],
 ) -> dict:
     """Convert one QMS FeatureType to a geocomponents collection dict."""
     coll_name = normalizer(ft["Name"])
-    coll_name = validator(coll_name)
     description = ft.get("Description", "")
 
     geo_types = ft.get("GeometryTypes", [])
@@ -139,7 +130,7 @@ def _convert_feature_type(
     server_managed: dict[str, str] = {}
 
     for attr in ft.get("AttributeTypes", []):
-        fld = _convert_attr(attr, dat_by_uuid, codelists, normalizer, validator)
+        fld = _convert_attr(attr, dat_by_uuid, codelists, normalizer)
         if fld:
             fields.append(fld)
 
@@ -160,7 +151,6 @@ def _convert_feature_type(
 def parse_qms(
     data: dict,
     normalizer: Callable[[str], str],
-    validator: Callable[[str], str],
 ) -> dict:
     dat_by_uuid = _build_dat_lookup(data)
     codelists: dict[str, dict] = {}
@@ -168,7 +158,7 @@ def parse_qms(
 
     for ft in data.get("FeatureTypes", []):
         collections.append(
-            _convert_feature_type(ft, dat_by_uuid, codelists, normalizer, validator)
+            _convert_feature_type(ft, dat_by_uuid, codelists, normalizer)
         )
 
     obj_katalog: dict = data.get("Objektkatalog", {})
@@ -249,7 +239,7 @@ def _find_domain_collections_not_in_uml(uml: dict, domain: dict) -> list[str]:
     return [name for name in domain_collections if name not in uml_collections]
 
 
-def combine_uml_and_domain(uml: dict, domain: dict) -> str:
+def combine_uml_and_domain(uml: dict, domain: dict) -> dict:
     missing_collections = _find_domain_collections_not_in_uml(uml, domain)
     if missing_collections:
         raise ValueError(
@@ -297,9 +287,7 @@ def combine_uml_and_domain(uml: dict, domain: dict) -> str:
                 )
             collection["server_managed"] = server_managed
 
-    return yaml.dump(
-        dataset, allow_unicode=True, sort_keys=False, default_flow_style=False
-    )
+    return dataset
 
 
 def _normalize_identifier(section: dict, normalizer: Callable[[str], str]) -> str:
@@ -378,10 +366,15 @@ def _cli_main() -> None:  # pragma: no cover
     uml = parse_qms(
         yaml.safe_load(args.uml.read_text(encoding="utf-8")),
         _safe_id,
-        validate_name,
     )
     dataset = combine_uml_and_domain(uml, domain)
-    args.output.write_text(dataset, encoding="utf-8")
+    DatasetDef.model_validate(dataset)
+    args.output.write_text(
+        yaml.dump(
+            dataset, allow_unicode=True, sort_keys=False, default_flow_style=False
+        ),
+        encoding="utf-8",
+    )
 
 
 if __name__ == "__main__":  # pragma: no cover
