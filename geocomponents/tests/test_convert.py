@@ -137,6 +137,12 @@ def test_reject_outward_identifier_in_general_and_collections(test_domain):
         _validate_domain(test_domain)
 
 
+def test_reject_case_sensetive_conflics(test_domain):
+    test_domain["general"]["server_managed"]["Metadata.Versjon"] = "timestamp_iso"
+    with pytest.raises(ValueError):  # noqa PT011
+        _validate_domain(test_domain)
+
+
 def test_domain_identifier_normalization(test_domain):
     test_domain["collections"]["linjeobjekt"]["outward_identifier"] = (
         "iDeNtIfIkAsJoN.ID"

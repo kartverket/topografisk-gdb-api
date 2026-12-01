@@ -329,7 +329,10 @@ class DomainDef(BaseModel):
             for name, coll in self.collections.items():
                 if coll.server_managed:
                     for key in coll.server_managed:
-                        if key in self.general.server_managed:
+                        if key.casefold() in {
+                            key.casefold(): value
+                            for key, value in self.general.server_managed.items()
+                        }:
                             raise ValueError(
                                 f"Conflict: domain general server_managed has key {key!r}, "
                                 f"but collection {name!r} also has server_managed for the same key."
