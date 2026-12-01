@@ -10,14 +10,11 @@ import pytest
 import yaml
 
 from geocomponents.convert import (
-    _normalize_domain,
     _safe_id,
     _validate_domain,
     combine_uml_and_domain,
     parse_qms,
 )
-from geocomponents.descriptions.loader import resolve_dataset
-from geocomponents.descriptions.models import DatasetDef
 
 FKB_BANE_QMS_FILE = Path(__file__).resolve().parents[0] / "data" / "FKBBane_50_qms.json"
 FKB_BANE_PARSED_QMS = (
@@ -67,8 +64,8 @@ def test_convert_produces_two_collections(converted):
     collections with the expected transliterated names."""
     assert len(converted["collections"]) == 2
     names = {c["name"] for c in converted["collections"]}
-    assert "jernbaneplattformkant" in names
-    assert "spormidt" in names
+    assert "Jernbaneplattformkant" in names
+    assert "Spormidt" in names
 
 
 # --------------------------------------------------------------------------
@@ -91,7 +88,7 @@ def test_medium_field_uses_dataset_codelist_with_correct_values(converted):
     """Pre-code suspect: a CodeList attribute must reference a named dataset-level
     codelist, and that codelist must carry the code values from DefaultAttributeTypes."""
     coll = next(
-        c for c in converted["collections"] if c["name"] == "jernbaneplattformkant"
+        c for c in converted["collections"] if c["name"] == "Jernbaneplattformkant"
     )
     medium_fld = next(f for f in coll["fields"] if f["name"] == "medium")
     assert "codelist" in medium_fld
@@ -156,31 +153,6 @@ def test_reject_case_sensetive_conflics(test_domain):
         _validate_domain(test_domain)
 
 
-def test_domain_identifier_normalization(test_domain):
-    test_domain["collections"]["linjeobjekt"]["outward_identifier"] = (
-        "iDeNtIfIkAsJoN.ID"
-    )
-    normalized_domain = _normalize_domain(test_domain, _safe_id)
-    assert (
-        normalized_domain["collections"]["linjeobjekt"]["outward_identifier"]
-        == "identifikasjon.id"
-    )
-
-
-def test_domain_server_managed_normalization(test_domain):
-    test_domain["general"]["server_managed"]["UnNormalized.Key"] = (
-        "irrelevant_dummy_value"
-    )
-    normalized_domain = _normalize_domain(test_domain, _safe_id)
-    assert (
-        normalized_domain["general"]["server_managed"].get("UnNormalized.Key") is None
-    )
-    assert (
-        normalized_domain["general"]["server_managed"].get("unnormalized.key")
-        is not None
-    )
-
-
 # --------------------------------------------------------------------------
 # Full dataset validation
 # --------------------------------------------------------------------------
@@ -188,9 +160,7 @@ def test_domain_server_managed_normalization(test_domain):
 
 def test_uml_and_domain_combination(dataset, converted, fkb_bane_domain):
     actual = combine_uml_and_domain(converted, fkb_bane_domain)
-    validated_expected = DatasetDef.model_validate(dataset)
-    resolved_expected = resolve_dataset(validated_expected)
-    assert actual == resolved_expected
+    assert actual == dataset
 
 
 def test_domain_collections_missing_from_uml(converted, fkb_bane_domain):

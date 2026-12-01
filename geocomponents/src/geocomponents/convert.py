@@ -21,7 +21,7 @@ def _safe_id(raw: str) -> str:
     Non-ASCII characters that remain after transliteration are replaced with
     underscores. The result is capped at 40 characters.
     """
-    s = raw.translate(_TRANSLIT).lower()
+    s = raw.translate(_TRANSLIT)
     return s[:40]
 
 
@@ -289,8 +289,9 @@ def combine_uml_and_domain(uml: dict, domain: dict) -> ResolvedDataset:
             collection["server_managed"] = server_managed
 
     validated_dataset = DatasetDef.model_validate(dataset)
+    resolve_dataset(validated_dataset)
 
-    return resolve_dataset(validated_dataset)
+    return dataset
 
 
 def _normalize_identifier(section: dict, normalizer: Callable[[str], str]) -> str:

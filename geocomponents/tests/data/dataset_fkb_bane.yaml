@@ -1,22 +1,17 @@
-name: fkbbane
-srid: 5973
+name: FKBBane
 title: FKB-Bane
 description: FKB-Bane 5.0
 collections:
-- name: jernbaneplattformkant
+- name: Jernbaneplattformkant
   title: Jernbaneplattformkant
   description: yttergrense av konstruksjon til bruk ved av-/påstigning for passasjerer
     eller ved av-/pålasting av gods
   geometry:
     type: MultiLineString
     has_z: true
-  outward_identifier: identifikasjon.lokalid
-  server_managed:
-    identifikasjon.versjonid: timestamp_iso
-    oppdateringsdato: timestamp_iso
   fields:
   - name: medium
-    codelist: medium
+    codelist: Medium
     required: true
   - name: eksternpeker
     type: string
@@ -25,27 +20,27 @@ collections:
     required: true
     fields:
     - name: datafangstmetode
-      codelist: datafangstmetode
+      codelist: Datafangstmetode
       required: true
     - name: noyaktighet
       type: integer
     - name: synbarhet
-      codelist: synbarhet
-    - name: datafangstmetodehoyde
-      codelist: datafangstmetode
-    - name: noyaktighethoyde
+      codelist: Synbarhet
+    - name: datafangstmetodeHoyde
+      codelist: Datafangstmetode
+    - name: noyaktighetHoyde
       type: integer
   - name: identifikasjon
     type: object
     required: true
     fields:
-    - name: lokalid
+    - name: lokalId
       type: string
       required: true
     - name: navnerom
       type: string
       required: true
-    - name: versjonid
+    - name: versjonId
       type: string
   - name: oppdateringsdato
     type: timestamp
@@ -58,28 +53,28 @@ collections:
   - name: verifiseringsdato
     type: date
   - name: registreringsversjon
-    codelist: registreringsversjon
+    codelist: Registreringsversjon
   - name: informasjon
     type: string
-- name: spormidt
+  outward_identifier: identifikasjon.lokalId
+  server_managed:
+    identifikasjon.versjonId: timestamp_iso
+    oppdateringsdato: timestamp_iso
+- name: Spormidt
   title: Spormidt
   description: teoretisk linje midt mellom skinnestrengene
   geometry:
     type: MultiLineString
     has_z: true
-  outward_identifier: identifikasjon.lokalid
-  server_managed:
-    identifikasjon.versjonid: timestamp_iso
-    oppdateringsdato: timestamp_iso
   fields:
   - name: jernbanetype
-    codelist: jernbanetype
+    codelist: Jernbanetype
     required: true
   - name: hoydereferanse
-    codelist: hoydereferanse
+    codelist: Hoydereferanse
     required: true
   - name: medium
-    codelist: medium
+    codelist: Medium
     required: true
   - name: eksternpeker
     type: string
@@ -88,27 +83,27 @@ collections:
     required: true
     fields:
     - name: datafangstmetode
-      codelist: datafangstmetode
+      codelist: Datafangstmetode
       required: true
     - name: noyaktighet
       type: integer
     - name: synbarhet
-      codelist: synbarhet
-    - name: datafangstmetodehoyde
-      codelist: datafangstmetode
-    - name: noyaktighethoyde
+      codelist: Synbarhet
+    - name: datafangstmetodeHoyde
+      codelist: Datafangstmetode
+    - name: noyaktighetHoyde
       type: integer
   - name: identifikasjon
     type: object
     required: true
     fields:
-    - name: lokalid
+    - name: lokalId
       type: string
       required: true
     - name: navnerom
       type: string
       required: true
-    - name: versjonid
+    - name: versjonId
       type: string
   - name: oppdateringsdato
     type: timestamp
@@ -121,11 +116,15 @@ collections:
   - name: verifiseringsdato
     type: date
   - name: registreringsversjon
-    codelist: registreringsversjon
+    codelist: Registreringsversjon
   - name: informasjon
     type: string
+  outward_identifier: identifikasjon.lokalId
+  server_managed:
+    identifikasjon.versjonId: timestamp_iso
+    oppdateringsdato: timestamp_iso
 codelists:
-- name: medium
+- name: Medium
   values:
   - code: T
   - code: X
@@ -135,7 +134,7 @@ codelists:
   - code: V
   - code: B
   - code: L
-- name: datafangstmetode
+- name: Datafangstmetode
   values:
   - code: byg
   - code: ukj
@@ -145,13 +144,13 @@ codelists:
   - code: fot
   - code: dig
   - code: lan
-- name: synbarhet
+- name: Synbarhet
   values:
   - code: '2'
   - code: '3'
   - code: '0'
   - code: '1'
-- name: registreringsversjon
+- name: Registreringsversjon
   values:
   - code: '2014-03-01'
   - code: '2022-07-01'
@@ -165,15 +164,16 @@ codelists:
   - code: '2015-01-01'
   - code: '2013-01-01'
   - code: '2011-12-01'
-- name: jernbanetype
+- name: Jernbanetype
   values:
   - code: S
   - code: K
   - code: F
   - code: J
   - code: T
-- name: hoydereferanse
+- name: Hoydereferanse
   values:
   - code: fot
   - code: ukjent
   - code: topp
+srid: 5973
