@@ -8,13 +8,27 @@ from pathlib import Path
 import pytest
 import yaml
 
-from geocomponents.convert import _safe_id, combine_uml_and_domain
+from geocomponents.convert import (
+    _normalize_domain,
+    _safe_id,
+    _validate_domain,
+    combine_uml_and_domain,
+)
 from geocomponents.descriptions.loader import resolve_dataset
 from geocomponents.descriptions.models import DatasetDef
 from geocomponents.descriptions.naming import validate_name
 
 QMS_FILE = Path(__file__).resolve().parents[0] / "data" / "FKBBane_50_qms.json"
-DOMAIN_FILE = Path(__file__).resolve().parents[0] / "data" / "domain-fkb-bane.yaml"
+PARSED_QMS_FKB_BANE = (
+    Path(__file__).resolve().parents[0] / "data" / "parsed_qms_fkb_bane.yaml"
+)
+FKB_BANE_DOMAIN_FILE = (
+    Path(__file__).resolve().parents[0] / "data" / "domain_fkb_bane.yaml"
+)
+TEST_DOMAIN_FILE = Path(__file__).resolve().parents[0] / "data" / "test_domain.yaml"
+FKB_BANE_DATASET_FILE = (
+    Path(__file__).resolve().parents[0] / "data" / "dataset_fkb_bane.yaml"
+)
 
 
 @pytest.fixture(scope="module")
@@ -29,6 +43,16 @@ def converted(qms_data):
     return parse_qms(qms_data, "fkb_bane", _safe_id, validate_name)
 
 
+@pytest.fixture(scope="module")
+def dataset():
+    return yaml.safe_load(FKB_BANE_DATASET_FILE.read_text(encoding="utf-8"))
+
+
+@pytest.fixture(scope="function")
+def domain():
+    return yaml.safe_load(TEST_DOMAIN_FILE.read_text(encoding="utf-8"))
+
+
 # --------------------------------------------------------------------------
 # Collection structure
 # --------------------------------------------------------------------------
@@ -41,6 +65,17 @@ def test_convert_produces_two_collections(converted):
     names = {c["name"] for c in converted["collections"]}
     assert "jernbaneplattformkant" in names
     assert "spormidt" in names
+
+
+# --------------------------------------------------------------------------
+# UML Generation
+# --------------------------------------------------------------------------
+
+
+def test_parse_qms_produces_expected_structure(converted):
+    expected_yaml_str = PARSED_QMS_FKB_BANE.read_text(encoding="utf-8")
+    expected_yaml = yaml.safe_load(expected_yaml_str)
+    assert converted == expected_yaml
 
 
 # --------------------------------------------------------------------------
@@ -72,6 +107,50 @@ def test_shared_codelist_not_duplicated(converted):
 
 
 # --------------------------------------------------------------------------
+# Domain validation and normalization
+# --------------------------------------------------------------------------
+
+
+def test_reject_domain_without_general(domain):
+    del domain["general"]
+    with pytest.raises(ValueError):  # noqa PT011
+        _validate_domain(domain)
+
+
+def test_reject_duplicate_server_managed_fields(domain):
+    domain["general"]["server_managed"]["metadata.versjon"] = "irrelevant_dummy_value"
+    with pytest.raises(ValueError):  # noqa PT011
+        _validate_domain(domain)
+
+
+def test_reject_outward_identifier_in_general_and_collections(domain):
+    domain["general"]["outward_identifier"] = "irrelevant_dummy_value"
+    with pytest.raises(ValueError):  # noqa PT011
+        _validate_domain(domain)
+
+
+def test_domain_identifier_normalization(domain):
+    domain["collections"]["linjeobjekt"]["outward_identifier"] = "iDeNtIfIkAsJoN.ID"
+    normalized_domain = _normalize_domain(domain, _safe_id)
+    assert (
+        normalized_domain["collections"]["linjeobjekt"]["outward_identifier"]
+        == "identifikasjon.id"
+    )
+
+
+def test_domain_server_managed_normalization(domain):
+    domain["general"]["server_managed"]["UnNormalized.Key"] = "irrelevant_dummy_value"
+    normalized_domain = _normalize_domain(domain, _safe_id)
+    assert (
+        normalized_domain["general"]["server_managed"].get("UnNormalized.Key") is None
+    )
+    assert (
+        normalized_domain["general"]["server_managed"].get("unnormalized.key")
+        is not None
+    )
+
+
+# --------------------------------------------------------------------------
 # Full validation via geocomponents loader
 # --------------------------------------------------------------------------
 
@@ -87,8 +166,14 @@ def test_convert_output_validates_as_geocomponents_dataset(qms_data):
     print(parsed_qms)
 
     yaml_str = combine_uml_and_domain(
-        parsed_qms, yaml.safe_load(DOMAIN_FILE.read_text(encoding="utf-8"))
+        parsed_qms, yaml.safe_load(FKB_BANE_DOMAIN_FILE.read_text(encoding="utf-8"))
     )
     dataset = DatasetDef.model_validate(yaml.safe_load(yaml_str))
     resolved = resolve_dataset(dataset)
     assert len(resolved.collections) == 2
+
+
+def test_uml_and_domain_combination(dataset, converted):
+    fkb_bane_domain = yaml.safe_load(FKB_BANE_DOMAIN_FILE.read_text(encoding="utf-8"))
+    actual = combine_uml_and_domain(converted, fkb_bane_domain)
+    assert yaml.safe_load(actual) == dataset
