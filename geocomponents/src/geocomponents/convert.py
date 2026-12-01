@@ -3,6 +3,7 @@ from collections.abc import Callable
 
 import yaml
 
+from geocomponents.descriptions.loader import ResolvedDataset, resolve_dataset
 from geocomponents.descriptions.models import DatasetDef, DomainDef
 
 # ---------------------------------------------------------------------------
@@ -239,7 +240,7 @@ def _find_domain_collections_not_in_uml(uml: dict, domain: dict) -> list[str]:
     return [name for name in domain_collections if name not in uml_collections]
 
 
-def combine_uml_and_domain(uml: dict, domain: dict) -> dict:
+def combine_uml_and_domain(uml: dict, domain: dict) -> ResolvedDataset:
     missing_collections = _find_domain_collections_not_in_uml(uml, domain)
     if missing_collections:
         raise ValueError(
@@ -287,9 +288,9 @@ def combine_uml_and_domain(uml: dict, domain: dict) -> dict:
                 )
             collection["server_managed"] = server_managed
 
-    DatasetDef.model_validate(dataset)
+    validated_dataset = DatasetDef.model_validate(dataset)
 
-    return dataset
+    return resolve_dataset(validated_dataset)
 
 
 def _normalize_identifier(section: dict, normalizer: Callable[[str], str]) -> str:

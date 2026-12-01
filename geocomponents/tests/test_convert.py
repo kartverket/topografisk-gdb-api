@@ -186,25 +186,11 @@ def test_domain_server_managed_normalization(test_domain):
 # --------------------------------------------------------------------------
 
 
-def test_convert_output_validates_as_geocomponents_dataset(qms_data):
-    """Pre-code suspect (integration): the YAML must parse and resolve without
-    error through the full description pipeline."""
-
-    parsed_qms = parse_qms(qms_data, _safe_id)
-
-    print(parsed_qms)
-
-    dataset_dict = combine_uml_and_domain(
-        parsed_qms, yaml.safe_load(FKB_BANE_DOMAIN_FILE.read_text(encoding="utf-8"))
-    )
-    dataset = DatasetDef.model_validate(dataset_dict)
-    resolved = resolve_dataset(dataset)
-    assert len(resolved.collections) == 2
-
-
 def test_uml_and_domain_combination(dataset, converted, fkb_bane_domain):
     actual = combine_uml_and_domain(converted, fkb_bane_domain)
-    assert actual == dataset
+    validated_expected = DatasetDef.model_validate(dataset)
+    resolved_expected = resolve_dataset(validated_expected)
+    assert actual == resolved_expected
 
 
 def test_domain_collections_missing_from_uml(converted, fkb_bane_domain):
