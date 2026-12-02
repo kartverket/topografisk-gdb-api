@@ -313,6 +313,17 @@ class DomainCollectionDef(BaseModel):
     outward_identifier: LegalDotName | None = None
     server_managed: dict[LegalDotName, str] | None = None
 
+    @model_validator(mode="after")
+    def _validate_server_managed(self):
+        if self.server_managed:
+            for key1 in self.server_managed:
+                for key2 in self.server_managed:
+                    if key1.casefold() == key2.casefold() and key1 != key2:
+                        raise ValueError(
+                            f"server_managed contains conflicting keys: {key1!r} and {key2!r}"
+                        )
+        return self
+
 
 class DomainDef(BaseModel):
     model_config = ConfigDict(extra="forbid")

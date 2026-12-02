@@ -172,6 +172,19 @@ def test_reject_case_sensetive_general_server_manaaged_conflict(test_domain):
         _validate_domain(test_domain)
 
 
+def test_reject_case_sensetive_collection_server_manaaged_conflict(test_domain):
+    test_domain["collections"]["linjeobjekt"]["server_managed"]["Metadata.Versjon"] = (
+        "timestamp_iso"
+    )
+    with pytest.raises(
+        ValueError,
+        match=re.escape(
+            "server_managed contains conflicting keys: 'metadata.versjon' and 'Metadata.Versjon'"
+        ),
+    ):
+        _validate_domain(test_domain)
+
+
 # --------------------------------------------------------------------------
 # Full dataset validation
 # --------------------------------------------------------------------------
