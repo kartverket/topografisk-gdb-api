@@ -352,6 +352,22 @@ class DomainDef(BaseModel):
 
 
 # --------------------------------------------------------------------------
+# Parsed UML
+# --------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class ParsedUML:
+    """Source-independent collection and code-list descriptions, before domain settings."""
+
+    name: str
+    collections: list[dict]
+    codelists: list[dict]
+    title: str
+    description: str
+
+
+# --------------------------------------------------------------------------
 # Resolved, DB-neutral layer (produced by the loader)
 # --------------------------------------------------------------------------
 @dataclass(frozen=True)

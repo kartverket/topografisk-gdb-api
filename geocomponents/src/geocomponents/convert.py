@@ -1,7 +1,7 @@
 import yaml
 
 from geocomponents.descriptions.loader import ResolvedDataset, resolve_dataset
-from geocomponents.descriptions.models import DatasetDef, DomainDef
+from geocomponents.descriptions.models import DatasetDef, DomainDef, ParsedUML
 
 # ---------------------------------------------------------------------------
 # Type mappings
@@ -129,7 +129,7 @@ def _convert_feature_type(
 
 def parse_qms(
     data: dict,
-) -> dict:
+) -> ParsedUML:
     dat_by_uuid = _build_dat_lookup(data)
     codelists: dict[str, dict] = {}
     collections = []
@@ -144,13 +144,13 @@ def parse_qms(
     version = obj_katalog.get("Versjon", "")
     description = f"{title} {version}".strip() if version else title
 
-    return {
-        "name": obj_katalog.get("Kortnavn"),
-        "title": title,
-        "description": description,
-        "collections": collections,
-        "codelists": list(codelists.values()),
-    }
+    return ParsedUML(
+        name=obj_katalog.get("Kortnavn"),
+        title=title,
+        description=description,
+        collections=collections,
+        codelists=list(codelists.values()),
+    )
 
 
 def _validate_domain(domain: dict) -> None:
@@ -209,9 +209,9 @@ def _server_managed_exists_in_collection(
     return all(server_managed_present)
 
 
-def _find_domain_collections_not_in_uml(uml: dict, domain: dict) -> list[str]:
+def _find_domain_collections_not_in_uml(uml: ParsedUML, domain: dict) -> list[str]:
     domain_collections = domain.get("collections", {})
-    uml_collections = {collection["name"] for collection in uml.get("collections", [])}
+    uml_collections = {collection["name"] for collection in uml.collections}
     return [name for name in domain_collections if name not in uml_collections]
 
 
@@ -222,7 +222,7 @@ def combine_uml_and_domain(uml: dict, domain: dict) -> ResolvedDataset:
             f"Some domain collections do not exist in the UML: {missing_collections}"
         )
 
-    dataset = uml
+    dataset = uml.__dict__
 
     dataset["srid"] = domain["general"]["srid"]
 

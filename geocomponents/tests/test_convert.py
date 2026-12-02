@@ -14,6 +14,7 @@ from geocomponents.convert import (
     combine_uml_and_domain,
     parse_qms,
 )
+from geocomponents.descriptions.models import ParsedUML
 
 FKB_BANE_QMS_FILE = Path(__file__).resolve().parents[0] / "data" / "FKBBane_50_qms.json"
 FKB_BANE_PARSED_QMS = (
@@ -35,7 +36,7 @@ def qms_data():
 
 @pytest.fixture(scope="module")
 def converted():
-    return yaml.safe_load(FKB_BANE_PARSED_QMS.read_text(encoding="utf-8"))
+    return ParsedUML(**yaml.safe_load(FKB_BANE_PARSED_QMS.read_text(encoding="utf-8")))
 
 
 @pytest.fixture(scope="module")
@@ -61,8 +62,8 @@ def fkb_bane_domain():
 def test_convert_produces_two_collections(converted):
     """Pre-code suspect: FKB-Bane has two FeatureTypes — output must have two
     collections with the expected transliterated names."""
-    assert len(converted["collections"]) == 2
-    names = {c["name"] for c in converted["collections"]}
+    assert len(converted.collections) == 2
+    names = {c["name"] for c in converted.collections}
     assert "Jernbaneplattformkant" in names
     assert "Spormidt" in names
 
@@ -73,7 +74,7 @@ def test_convert_produces_two_collections(converted):
 
 
 def test_parse_qms_produces_expected_structure(converted):
-    qms_data = yaml.safe_load(FKB_BANE_QMS_FILE.read_text(encoding="utf-8"))
+    qms_data = json.loads(FKB_BANE_QMS_FILE.read_text(encoding="utf-8"))
     actual = parse_qms(qms_data)
     assert actual == converted
 
@@ -93,12 +94,12 @@ def test_medium_field_uses_dataset_codelist_with_correct_values(converted):
     """Pre-code suspect: a CodeList attribute must reference a named dataset-level
     codelist, and that codelist must carry the code values from DefaultAttributeTypes."""
     coll = next(
-        c for c in converted["collections"] if c["name"] == "Jernbaneplattformkant"
+        c for c in converted.collections if c["name"] == "Jernbaneplattformkant"
     )
     medium_fld = next(f for f in coll["fields"] if f["name"] == "medium")
     assert "codelist" in medium_fld
     cl_name = medium_fld["codelist"]
-    cl = next((c for c in converted["codelists"] if c["name"] == cl_name), None)
+    cl = next((c for c in converted.codelists if c["name"] == cl_name), None)
     assert cl is not None
     codes = {v["code"] for v in cl["values"]}
     assert "T" in codes  # På terrenget value
@@ -108,7 +109,7 @@ def test_shared_codelist_not_duplicated(converted):
     """Post-code suspect: datafangstmetode appears in both top-level and as a
     Struct sub-field (via datafangstmetodeHøyde with same TypeName) — must
     produce only one codelist with that name, not two."""
-    names = [c["name"] for c in converted["codelists"]]
+    names = [c["name"] for c in converted.codelists]
     assert len(names) == len(set(names)), "duplicate codelist names found"
 
 
