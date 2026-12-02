@@ -10,7 +10,6 @@ import pytest
 import yaml
 
 from geocomponents.convert import (
-    _safe_id,
     _validate_domain,
     combine_uml_and_domain,
     parse_qms,
@@ -75,7 +74,7 @@ def test_convert_produces_two_collections(converted):
 
 def test_parse_qms_produces_expected_structure(converted):
     qms_data = yaml.safe_load(FKB_BANE_QMS_FILE.read_text(encoding="utf-8"))
-    actual = parse_qms(qms_data, _safe_id)
+    actual = parse_qms(qms_data)
     assert actual == converted
 
 
@@ -184,4 +183,4 @@ def test_invalid_qms_name(fkb_bane_domain):
         ValueError,
         match="name must start with a letter or underscore, contain only ASCII letters, digits, underscores or æøå, and fit in 40 UTF-8 bytes",
     ):
-        combine_uml_and_domain(parse_qms(qms_data, _safe_id), fkb_bane_domain)
+        combine_uml_and_domain(parse_qms(qms_data), fkb_bane_domain)

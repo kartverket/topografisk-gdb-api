@@ -1,29 +1,7 @@
-import copy
-from collections.abc import Callable
-
 import yaml
 
 from geocomponents.descriptions.loader import ResolvedDataset, resolve_dataset
 from geocomponents.descriptions.models import DatasetDef, DomainDef
-
-# ---------------------------------------------------------------------------
-# Identifier normalisation
-# ---------------------------------------------------------------------------
-_TRANSLIT = str.maketrans(
-    "øæåØÆÅ",
-    "oeaOEA",
-)
-
-
-def _safe_id(raw: str) -> str:
-    """Lowercase and transliterate Norwegian characters for legacy QMS output.
-
-    Non-ASCII characters that remain after transliteration are replaced with
-    underscores. The result is capped at 40 characters.
-    """
-    s = raw.translate(_TRANSLIT)
-    return s[:40]
-
 
 # ---------------------------------------------------------------------------
 # Type mappings
@@ -63,7 +41,6 @@ def _convert_attr(
     attr: dict,
     dat_by_uuid: dict[str, dict],
     codelists: dict[str, dict],  # name → codelist dict; mutated
-    normalizer: Callable[[str], str],
 ) -> dict | None:
     """Convert one QMS AttributeType entry to a geocomponents field dict.
 
@@ -71,13 +48,13 @@ def _convert_attr(
     Codelists discovered are registered into *codelists* (keyed by name, deduped).
     """
     qms_type = attr.get("Type", "")
-    name = normalizer(attr["Name"])
+    name = attr["Name"]
     required = attr.get("MultiplicityMin", 0) >= 1
 
     if qms_type == "CodeList":
         dat = dat_by_uuid.get(attr.get("UUID", ""))
         if dat and dat.get("CodeList"):
-            cl_name = normalizer(dat["TypeName"])
+            cl_name = dat["TypeName"]
             if cl_name not in codelists:
                 codelists[cl_name] = {
                     "name": cl_name,
@@ -94,7 +71,7 @@ def _convert_attr(
         sub_attrs = attr.get("AttributeTypes", [])
         sub_fields = []
         for sub in sub_attrs:
-            sf = _convert_attr(sub, dat_by_uuid, codelists, normalizer)
+            sf = _convert_attr(sub, dat_by_uuid, codelists)
             if sf:
                 sub_fields.append(sf)
         fld = {"name": name, "type": "object"}
@@ -116,10 +93,9 @@ def _convert_feature_type(
     ft: dict,
     dat_by_uuid: dict[str, dict],
     codelists: dict[str, dict],
-    normalizer: Callable[[str], str],
 ) -> dict:
     """Convert one QMS FeatureType to a geocomponents collection dict."""
-    coll_name = normalizer(ft["Name"])
+    coll_name = ft["Name"]
     description = ft.get("Description", "")
 
     geo_types = ft.get("GeometryTypes", [])
@@ -131,7 +107,7 @@ def _convert_feature_type(
     server_managed: dict[str, str] = {}
 
     for attr in ft.get("AttributeTypes", []):
-        fld = _convert_attr(attr, dat_by_uuid, codelists, normalizer)
+        fld = _convert_attr(attr, dat_by_uuid, codelists)
         if fld:
             fields.append(fld)
 
@@ -151,16 +127,13 @@ def _convert_feature_type(
 
 def parse_qms(
     data: dict,
-    normalizer: Callable[[str], str],
 ) -> dict:
     dat_by_uuid = _build_dat_lookup(data)
     codelists: dict[str, dict] = {}
     collections = []
 
     for ft in data.get("FeatureTypes", []):
-        collections.append(
-            _convert_feature_type(ft, dat_by_uuid, codelists, normalizer)
-        )
+        collections.append(_convert_feature_type(ft, dat_by_uuid, codelists))
 
     obj_katalog: dict = data.get("Objektkatalog", {})
     title = obj_katalog.get("ObjektkatalogFullstendigNavn") or obj_katalog.get(
@@ -170,7 +143,7 @@ def parse_qms(
     description = f"{title} {version}".strip() if version else title
 
     return {
-        "name": normalizer(obj_katalog.get("Kortnavn")),
+        "name": obj_katalog.get("Kortnavn"),
         "title": title,
         "description": description,
         "collections": collections,
@@ -294,61 +267,6 @@ def combine_uml_and_domain(uml: dict, domain: dict) -> ResolvedDataset:
     return dataset
 
 
-def _normalize_identifier(section: dict, normalizer: Callable[[str], str]) -> str:
-    identifier_parts = section["outward_identifier"].split(".")
-    for i, part in enumerate(identifier_parts):
-        identifier_parts[i] = normalizer(part)
-    return ".".join(identifier_parts)
-
-
-def _normalize_server_managed(section: dict, normalizer: Callable[[str], str]) -> dict:
-    normalized_server_managed = {}
-    for attribute, attribute_type in section["server_managed"].items():
-        attribute_parts = attribute.split(".")
-        for i, part in enumerate(attribute_parts):
-            attribute_parts[i] = normalizer(part)
-        normalized_server_managed[".".join(attribute_parts)] = attribute_type
-    return normalized_server_managed
-
-
-def _normalize_domain(domain: dict, normalizer: Callable[[str], str]) -> dict:
-    normalized_domain = copy.deepcopy(domain)
-    if domain.get("general", {}).get("outward_identifier") is not None:
-        normalized_domain["general"]["outward_identifier"] = _normalize_identifier(
-            domain["general"], normalizer
-        )
-
-    for collection_name, collection in domain.get("collections", {}).items():
-        if collection.get("outward_identifier") is not None:
-            normalized_domain["collections"][collection_name]["outward_identifier"] = (
-                _normalize_identifier(collection, normalizer)
-            )
-
-    if domain.get("general", {}).get("server_managed") is not None:
-        normalized_server_managed = _normalize_server_managed(
-            domain["general"], normalizer
-        )
-        normalized_domain["general"]["server_managed"] = normalized_server_managed
-
-    for collection_name, collection in domain.get("collections", {}).items():
-        if collection.get("server_managed") is not None:
-            normalized_server_managed = _normalize_server_managed(
-                collection, normalizer
-            )
-            normalized_domain["collections"][collection_name]["server_managed"] = (
-                normalized_server_managed
-            )
-
-    for collection_name, _collection in domain.get("collections", {}).items():
-        normalized_collection_name = normalizer(collection_name)
-        if normalized_collection_name != collection_name:
-            normalized_domain["collections"][normalized_collection_name] = (
-                normalized_domain["collections"].pop(collection_name)
-            )
-
-    return normalized_domain
-
-
 def _cli_main() -> None:  # pragma: no cover
     import argparse
     from pathlib import Path
@@ -365,12 +283,8 @@ def _cli_main() -> None:  # pragma: no cover
     args = parser.parse_args()
 
     domain = yaml.safe_load(args.domain.read_text(encoding="utf-8"))
-    domain = _normalize_domain(domain, _safe_id)
     _validate_domain(domain)
-    uml = parse_qms(
-        yaml.safe_load(args.uml.read_text(encoding="utf-8")),
-        _safe_id,
-    )
+    uml = parse_qms(yaml.safe_load(args.uml.read_text(encoding="utf-8")))
     dataset = combine_uml_and_domain(uml, domain)
     args.output.write_text(
         yaml.dump(

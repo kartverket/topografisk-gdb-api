@@ -21,13 +21,13 @@ collections:
     - name: datafangstmetode
       codelist: Datafangstmetode
       required: true
-    - name: noyaktighet
+    - name: nøyaktighet
       type: integer
     - name: synbarhet
       codelist: Synbarhet
-    - name: datafangstmetodeHoyde
+    - name: datafangstmetodeHøyde
       codelist: Datafangstmetode
-    - name: noyaktighetHoyde
+    - name: nøyaktighetHøyde
       type: integer
   - name: identifikasjon
     type: object
@@ -64,8 +64,8 @@ collections:
   - name: jernbanetype
     codelist: Jernbanetype
     required: true
-  - name: hoydereferanse
-    codelist: Hoydereferanse
+  - name: høydereferanse
+    codelist: Høydereferanse
     required: true
   - name: medium
     codelist: Medium
@@ -79,13 +79,13 @@ collections:
     - name: datafangstmetode
       codelist: Datafangstmetode
       required: true
-    - name: noyaktighet
+    - name: nøyaktighet
       type: integer
     - name: synbarhet
       codelist: Synbarhet
-    - name: datafangstmetodeHoyde
+    - name: datafangstmetodeHøyde
       codelist: Datafangstmetode
-    - name: noyaktighetHoyde
+    - name: nøyaktighetHøyde
       type: integer
   - name: identifikasjon
     type: object
@@ -161,7 +161,7 @@ codelists:
   - code: F
   - code: J
   - code: T
-- name: Hoydereferanse
+- name: Høydereferanse
   values:
   - code: fot
   - code: ukjent
