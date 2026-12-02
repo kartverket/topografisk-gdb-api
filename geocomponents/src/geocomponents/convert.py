@@ -82,7 +82,7 @@ def _convert_attr(
 
     geocomponents_type = _QMS_SCALAR_TYPES.get(qms_type)
     if geocomponents_type is None:
-        return None
+        raise ValueError(f"Unknown QMS type: {qms_type}")
     fld = {"name": name, "type": geocomponents_type}
     if required:
         fld["required"] = True
@@ -98,9 +98,11 @@ def _convert_feature_type(
     coll_name = ft["Name"]
     description = ft.get("Description", "")
 
-    geo_types = ft.get("GeometryTypes", [])
-    gm_type = geo_types[0]["Type"] if geo_types else "GM_Curve"
-    geom_type = _GM_TO_GEOCOMPONENTS.get(gm_type, "LineString")
+    geo_types = ft.get("GeometryTypes")
+    if geo_types is None:
+        raise ValueError(f"FeatureType {coll_name} has no GeometryTypes")
+    gm_type = geo_types[0]["Type"]
+    geom_type = _GM_TO_GEOCOMPONENTS.get(gm_type)
 
     fields: list[dict] = []
     outward_identifier: str | None = None

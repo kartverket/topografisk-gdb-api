@@ -28,7 +28,7 @@ FKB_BANE_DATASET_FILE = (
 )
 
 
-@pytest.fixture(scope="module")
+@pytest.fixture(scope="function")
 def qms_data():
     return json.loads(FKB_BANE_QMS_FILE.read_text(encoding="utf-8"))
 
@@ -78,6 +78,12 @@ def test_parse_qms_produces_expected_structure(converted):
     assert actual == converted
 
 
+def test_reject_unknown_qms_type(qms_data):
+    qms_data["FeatureTypes"][0]["AttributeTypes"][0]["Type"] = "unknown_type"
+    with pytest.raises(ValueError, match="Unknown QMS type: unknown_type"):
+        parse_qms(qms_data)
+
+
 # --------------------------------------------------------------------------
 # CodeList handling
 # --------------------------------------------------------------------------
@@ -107,7 +113,7 @@ def test_shared_codelist_not_duplicated(converted):
 
 
 # --------------------------------------------------------------------------
-# Domain validation and normalization
+# Domain validation
 # --------------------------------------------------------------------------
 
 
@@ -141,12 +147,25 @@ def test_reject_outward_identifier_in_general_and_collections(test_domain):
         _validate_domain(test_domain)
 
 
-def test_reject_case_sensetive_conflics(test_domain):
+def test_reject_case_sensetive_general_and_collection_server_managed_conflict(
+    test_domain,
+):
     test_domain["general"]["server_managed"]["Metadata.Versjon"] = "timestamp_iso"
     with pytest.raises(
         ValueError,
         match=re.escape(
             "domain general server_managed has key 'metadata.versjon', but collection 'linjeobjekt' also has server_managed for the same key."
+        ),
+    ):
+        _validate_domain(test_domain)
+
+
+def test_reject_case_sensetive_general_server_manaaged_conflict(test_domain):
+    test_domain["general"]["server_managed"]["Metadata.Oppdatert"] = "timestamp_iso"
+    with pytest.raises(
+        ValueError,
+        match=re.escape(
+            "server_managed contains conflicting keys: 'metadata.oppdatert' and 'Metadata.Oppdatert'"
         ),
     ):
         _validate_domain(test_domain)
