@@ -40,6 +40,7 @@ COLLECTION_NAME_CASES = [
         "association_role",
         "association_role",
     ),
+    CollectionNameCase("schema-rule-is-reserved", "schema_rule", "schema_rule"),
     CollectionNameCase("association-kind-is-allowed", "association_kind", None),
 ]
 

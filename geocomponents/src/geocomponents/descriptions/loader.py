@@ -37,7 +37,7 @@ class DescriptionError(ValueError):
 
 
 _RESERVED_COLLECTION_NAMES = frozenset(
-    {"association", "association_role", "collection_capability"}
+    {"association", "association_role", "collection_capability", "schema_rule"}
 )
 _LINE_GEOMETRY_TYPES = frozenset({"LineString", "MultiLineString"})
 
