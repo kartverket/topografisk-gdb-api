@@ -4,7 +4,7 @@ from geocomponents.descriptions.loader import ResolvedDataset, resolve_dataset
 from geocomponents.descriptions.models import DatasetDef, DomainDef, ParsedUML
 
 # ---------------------------------------------------------------------------
-# Type mappings
+# Type mappings and constants
 # ---------------------------------------------------------------------------
 _QMS_SCALAR_TYPES: dict[str, str] = {
     "String": "string",
@@ -25,6 +25,9 @@ _GM_TO_GEOCOMPONENTS: dict[str, str] = {
     "GM_MultiPoint": "MultiPoint",
     "GM_MultiSurface": "MultiPolygon",
 }
+
+_OUTWARD_IDENTIFIER = "outward_identifier"
+_SERVER_MANAGED = "server_managed"
 
 
 # ---------------------------------------------------------------------------
@@ -105,8 +108,6 @@ def _convert_feature_type(
     geom_type = _GM_TO_GEOCOMPONENTS.get(gm_type)
 
     fields: list[dict] = []
-    outward_identifier: str | None = None
-    server_managed: dict[str, str] = {}
 
     for attr in ft.get("AttributeTypes", []):
         fld = _convert_attr(attr, dat_by_uuid, codelists)
@@ -119,10 +120,6 @@ def _convert_feature_type(
         "description": description,
         "geometry": {"type": geom_type},
     }
-    if outward_identifier:
-        coll["outward_identifier"] = outward_identifier
-    if server_managed:
-        coll["server_managed"] = server_managed
     coll["fields"] = fields
     return coll
 
@@ -230,11 +227,11 @@ def combine_uml_and_domain(uml: dict, domain: dict) -> ResolvedDataset:
         collection["geometry"]["has_z"] = domain["general"]["has_z"]
 
         outward_identifier = (
-            domain["general"].get("outward_identifier")
-            if domain["general"].get("outward_identifier")
+            domain["general"].get(_OUTWARD_IDENTIFIER)
+            if domain["general"].get(_OUTWARD_IDENTIFIER)
             else domain.get("collections", {})
             .get(collection["name"], {})
-            .get("outward_identifier")
+            .get(_OUTWARD_IDENTIFIER)
         )
         if outward_identifier:
             if not _outward_identifier_exists_in_collection(
@@ -243,17 +240,17 @@ def combine_uml_and_domain(uml: dict, domain: dict) -> ResolvedDataset:
                 raise ValueError(
                     f"Outward identifier {outward_identifier!r} does not exist in collection {collection['name']!r}"
                 )
-            collection["outward_identifier"] = outward_identifier
+            collection[_OUTWARD_IDENTIFIER] = outward_identifier
 
         server_managed = {}
         for key, value in (
             domain.get("collections", {})
             .get(collection["name"], {})
-            .get("server_managed", {})
+            .get(_SERVER_MANAGED, {})
             .items()
         ):
             server_managed[key] = value
-        for key, value in domain["general"].get("server_managed", {}).items():
+        for key, value in domain["general"].get(_SERVER_MANAGED, {}).items():
             server_managed[key] = value
 
         if server_managed != {}:
@@ -261,7 +258,7 @@ def combine_uml_and_domain(uml: dict, domain: dict) -> ResolvedDataset:
                 raise ValueError(
                     f"{server_managed} references a non-existent path in feature {collection['name']}"
                 )
-            collection["server_managed"] = server_managed
+            collection[_SERVER_MANAGED] = server_managed
 
     validated_dataset = DatasetDef.model_validate(dataset)
     resolve_dataset(validated_dataset)
