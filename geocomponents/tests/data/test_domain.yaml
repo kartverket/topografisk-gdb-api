@@ -1,0 +1,10 @@
+general:
+  srid: 25833
+  has_z: true
+  server_managed:
+    metadata.oppdatert: timestamp_iso
+collections:
+  linjeobjekt:
+    outward_identifier: identifikasjon.id
+    server_managed:
+      metadata.versjon: timestamp_iso

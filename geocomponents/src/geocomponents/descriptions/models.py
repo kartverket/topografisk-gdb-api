@@ -22,7 +22,11 @@ from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
 
-from geocomponents.descriptions.naming import LegalName, validate_unique_names
+from geocomponents.descriptions.naming import (
+    LegalDotName,
+    LegalName,
+    validate_unique_names,
+)
 
 # --------------------------------------------------------------------------
 # Builtin scalar types -> PostgreSQL column types.
@@ -276,6 +280,102 @@ class DatasetDef(BaseModel):
             where=f"dataset {self.name!r} codelists",
         )
         return self
+
+
+# --------------------------------------------------------------------------
+# Domain document definitions
+# --------------------------------------------------------------------------
+
+
+class DomainGeneralDef(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    srid: int
+    has_z: bool
+    outward_identifier: LegalDotName | None = None
+    server_managed: dict[LegalDotName, str] | None = None
+
+    @model_validator(mode="after")
+    def _validate_server_managed(self):
+        if self.server_managed:
+            for key1 in self.server_managed:
+                for key2 in self.server_managed:
+                    if key1.casefold() == key2.casefold() and key1 != key2:
+                        raise ValueError(
+                            f"server_managed contains conflicting keys: {key1!r} and {key2!r}"
+                        )
+        return self
+
+
+class DomainCollectionDef(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    outward_identifier: LegalDotName | None = None
+    server_managed: dict[LegalDotName, str] | None = None
+
+    @model_validator(mode="after")
+    def _validate_server_managed(self):
+        if self.server_managed:
+            for key1 in self.server_managed:
+                for key2 in self.server_managed:
+                    if key1.casefold() == key2.casefold() and key1 != key2:
+                        raise ValueError(
+                            f"server_managed contains conflicting keys: {key1!r} and {key2!r}"
+                        )
+        return self
+
+
+class DomainDef(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    general: DomainGeneralDef
+    collections: dict[LegalName, DomainCollectionDef] | None = None
+
+    @model_validator(mode="after")
+    def _validate_conflicts(self):
+        if self.collections:
+            validate_unique_names(
+                (name for name in self.collections),
+                where="domain collections",
+            )
+
+        if self.general.outward_identifier and self.collections:
+            for name, coll in self.collections.items():
+                if coll.outward_identifier:
+                    raise ValueError(
+                        f"Conflict: domain general outward_identifier is set, "
+                        f"but collection {name!r} also has an outward_identifier."
+                    )
+
+        if self.general.server_managed and self.collections:
+            for name, coll in self.collections.items():
+                if coll.server_managed:
+                    for key in coll.server_managed:
+                        if key.casefold() in {
+                            key.casefold(): value
+                            for key, value in self.general.server_managed.items()
+                        }:
+                            raise ValueError(
+                                f"Conflict: domain general server_managed has key {key!r}, "
+                                f"but collection {name!r} also has server_managed for the same key."
+                            )
+        return self
+
+
+# --------------------------------------------------------------------------
+# Parsed UML
+# --------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class ParsedUML:
+    """Source-independent collection and code-list descriptions, before domain settings."""
+
+    name: str
+    collections: list[dict]
+    codelists: list[dict]
+    title: str
+    description: str
 
 
 # --------------------------------------------------------------------------
