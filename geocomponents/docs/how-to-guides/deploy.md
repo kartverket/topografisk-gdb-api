@@ -71,6 +71,15 @@ curl -f https://geo.example.org/datasets
 
 ## Update existing datasets
 
-When changing an existing column or table, migrate it manually before syncing the new description.
-`apply-schema` creates missing tables and functions but does not migrate existing ones.
 Adding a new collection takes effect on the next sync.
+
+`apply-schema` stops without changing the database when a description changes a collection that is already applied.
+Until migrations are supported, apply such a change by dropping the dataset schema and syncing again:
+
+```sql
+drop schema <dataset> cascade;
+```
+
+This deletes the dataset's features.
+
+For local development `docker compoese down -v && docker compose up -d` can also be used but replaces the entire database with a fresh one.

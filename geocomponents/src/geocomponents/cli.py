@@ -53,7 +53,7 @@ def apply_schema():
     """Create the dispatch layer, then each dataset's tables + functions."""
     import psycopg
 
-    from geocomponents.schema import functions, postgis
+    from geocomponents.schema import functions, postgis, schema_rules
     from geocomponents.schema.build import build_schema_plan
 
     datasets = _load_datasets()
@@ -61,6 +61,8 @@ def apply_schema():
     for _dataset, plan in plans:
         functions.function_statements(plan)
     with psycopg.connect(config.database_dsn()) as conn:
+        for _dataset, plan in plans:
+            schema_rules.assert_unchanged(conn, plan)
         functions.apply_topogdb(conn)
         typer.echo("applied topogdb schema")
         functions.apply_dispatch(conn)

@@ -24,6 +24,7 @@ from pathlib import Path
 
 import psycopg
 
+from geocomponents.schema import schema_rules
 from geocomponents.schema.plan import (
     DISPATCH_SCHEMA,
     CollectionPlan,
@@ -580,6 +581,7 @@ $disp$""",
             "Returns the stable uuid for the stored feature. "
             "Raises P0001 for topology collections, where ogc.transaction is the write path, and class 42 for unknown dataset, missing upsert support, or broken deployment.",
         ),
+        (_SCHEMA_DIR / "collection_schemas.sql").read_text(encoding="utf-8"),
     ]
 
 
@@ -594,14 +596,6 @@ def apply_dispatch(conn: psycopg.Connection) -> None:
 # ==========================================================================
 # Internal per-collection functions (generated from the description)
 # ==========================================================================
-def _writable_columns(table: TablePlan) -> list[ColumnPlan]:
-    return [
-        c
-        for c in table.property_columns
-        if not c.auto_increment and not c.server_write_expr
-    ]
-
-
 def _server_write_columns(table: TablePlan) -> list[ColumnPlan]:
     """Columns whose values are computed by the server, not read from the feature."""
     return [c for c in table.property_columns if c.server_write_expr]
@@ -907,23 +901,13 @@ def _nested_checks(
     return checks
 
 
-def _derived_geometry_guard(plan: CollectionPlan, *, guarded_by_presence: bool) -> str:
+def _derived_geometry_guard(plan: CollectionPlan) -> str:
     if plan.derived is None:
         raise ValueError("derived geometry guard requires a derived collection")
     props = ", ".join(
         _quote_key(role.property) for role in _derived_roles(plan.derived)
     )
-    missing_guard = (
-        ""
-        if guarded_by_presence
-        else (
-            "  if not feature ? 'geometry' then\n"
-            "    raise exception 'missing geometry' using errcode = 'P0001';\n"
-            "  end if;\n"
-        )
-    )
     return (
-        f"{missing_guard}"
         "  if feature ? 'geometry' and jsonb_typeof(feature->'geometry') <> 'null' then\n"
         f"    raise exception 'collection {plan.collection_name}: geometry is derived from boundary properties {props}; geometry must be null' using errcode = 'P0001';\n"
         "  end if;"
@@ -932,8 +916,8 @@ def _derived_geometry_guard(plan: CollectionPlan, *, guarded_by_presence: bool) 
 
 def _geom_checks(plan: CollectionPlan, *, guarded_by_presence: bool) -> list[str]:
     """IF blocks that raise P0001 when geometry is missing, invalid, or non-simple."""
-    if plan.derived is not None:
-        return [_derived_geometry_guard(plan, guarded_by_presence=guarded_by_presence)]
+    if not plan.geometry_writable:
+        return [_derived_geometry_guard(plan)]
 
     table = plan.table
     checks: list[str] = []
@@ -968,20 +952,20 @@ def _geom_checks(plan: CollectionPlan, *, guarded_by_presence: bool) -> list[str
 
 
 def _geometry_insert_value(plan: CollectionPlan) -> str:
-    if plan.derived is not None:
+    if not plan.geometry_writable:
         return "null"
     return _geom_from_feature(plan.table)
 
 
 def _geometry_replace_value(plan: CollectionPlan) -> str:
-    if plan.derived is not None:
+    if not plan.geometry_writable:
         return "null"
     return _geom_from_feature(plan.table)
 
 
 def _geometry_update_value(plan: CollectionPlan) -> str:
     t = plan.table
-    if plan.derived is not None:
+    if not plan.geometry_writable:
         return "null"
     return (
         f"case when feature ? 'geometry' "
@@ -1893,7 +1877,7 @@ def _uuid_check(value_expr: str, field_path: str) -> str:
 def _fn_create(plan: CollectionPlan) -> str:
     t = plan.table
     oi = _oi_column(t)
-    writable = _writable_columns(t)
+    writable = t.writable_columns
     sw = _server_write_columns(t)
     cols = ", ".join(
         [f'"{t.id_column}"', f'"{t.geometry.name}"']
@@ -1974,7 +1958,7 @@ $func$"""
 def _fn_upsert(plan: CollectionPlan) -> str:
     t = plan.table
     oi = _oi_column(t)
-    writable = _writable_columns(t)
+    writable = t.writable_columns
     sw = _server_write_columns(t)
     cols = ", ".join(
         [f'"{t.id_column}"', f'"{t.geometry.name}"']
@@ -2052,7 +2036,7 @@ def _fn_replace(plan: CollectionPlan) -> str:
     t = plan.table
     oi = _oi_column(t)
     roles = plan.roles
-    writable = _writable_columns(t)
+    writable = t.writable_columns
     sw = _server_write_columns(t)
     sets = [f'"{t.geometry.name}" = {_geometry_replace_value(plan)}']
     sets += [f'"{c.name}" = {_prop_read(c)}' for c in writable]
@@ -2117,7 +2101,7 @@ def _fn_update(plan: CollectionPlan) -> str:
     t = plan.table
     oi = _oi_column(t)
     roles = plan.roles
-    writable = _writable_columns(t)
+    writable = t.writable_columns
     sw = _server_write_columns(t)
     sets = [f'"{t.geometry.name}" = {_geometry_update_value(plan)}']
     for c in writable:
@@ -2240,6 +2224,7 @@ def apply_functions(conn: psycopg.Connection, plan: SchemaPlan) -> None:
     """Create the per-collection functions the ``ogc.feature_*`` dispatch layer
     routes into (one per collection x operation).
     """
+    schema_rules.assert_unchanged(conn, plan)
     for stmt in function_statements(plan):
         conn.execute(stmt)
     conn.commit()
