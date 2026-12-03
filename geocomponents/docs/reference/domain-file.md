@@ -17,6 +17,7 @@
 
 ## `collections`
 
+Collections which exist in the dataset. Each collection can have the following attributes:
 
 | Key | Type | Required / default | Meaning |
 | --- | --- | --- | --- |
