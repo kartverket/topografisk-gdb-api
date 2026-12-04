@@ -165,6 +165,10 @@ The draft cautions that later JSON Schema versions may restrict additional keywo
 **Requirement 5 — `/req/schemas/role-id`:** A property with `x-ogc-role: id` SHALL identify its resource within its collection and have `type: string` or `type: integer`.
 At most one property in a schema SHALL have this role.
 
+The role implies neither `readOnly` nor `required`.
+A server-assigned identifier is `readOnly`; an identifier that clients may suggest on create is a [receivable](#term-receivable) and omits `readOnly`.
+The draft does not define `required` for a schema that serves both directions; following JSON Schema and OpenAPI, listing a receivable in `required` means clients must send it, so omit properties the server fills when absent.
+
 #### 7.2.3. Ordering properties
 
 **Requirement 6 — `/req/schemas/property-seq`:** `x-ogc-propertySeq` declares a hint for relative property order; its value SHALL be an integer specifying ascending order.
@@ -188,6 +192,10 @@ The keyword applies when declaring a fixed unit; it does not require every numer
 
 **Requirement 9 — `/req/schemas/nullvalues`:** `x-ogc-nullValues` identifies data-type values treated as null despite being encoded as ordinary values.
 It SHALL be an array of numbers or strings, matching the property's data type.
+
+The draft does not address JSON `null`.
+JSON Schema allows `"type": ["string", "null"]`, but Recommendation 1 asks for a single `type`; express an optional property by leaving it out of `required`, and keep `null` out of `enum`.
+`x-ogc-nullValues` is only for sentinel values encoded in the property's own data type, such as `-999999`.
 
 <a id="schemas-example"></a>
 

@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import psycopg
 
+from geocomponents.schema import schema_rules
 from geocomponents.schema.plan import (
     CollectionPlan,
     ColumnPlan,
@@ -199,43 +200,6 @@ def _association_index_ddl(plan: SchemaPlan) -> str:
     )
 
 
-def _guard_association_role_removal(conn: psycopg.Connection, plan: SchemaPlan) -> None:
-    """Raise RuntimeError if removing a property would orphan association rows."""
-    schema = plan.schema_name
-    table_exists = conn.execute(
-        "select 1 from information_schema.tables "
-        "where table_schema = %s and table_name = 'association_role'",
-        (schema,),
-    ).fetchone()
-    if not table_exists:
-        return
-    current = {
-        (row[0], row[1])
-        for row in conn.execute(
-            f"select source_collection, property from {identifier(schema, 'association_role')}"
-        ).fetchall()
-    }
-    new_props = {(r.source_collection, r.property) for r in plan.association_role_rows}
-    removed = current - new_props
-    if not removed:
-        return
-    blocking: list[str] = []
-    for source_collection, prop in sorted(removed):
-        count = conn.execute(
-            f"select count(*) from {identifier(schema, 'association')} "
-            "where source_collection = %s and property = %s",
-            (source_collection, prop),
-        ).fetchone()[0]
-        if count > 0:
-            blocking.append(f"  {source_collection}.{prop}: {count} row(s)")
-    if blocking:
-        raise RuntimeError(
-            f"apply-schema: removing {len(blocking)} property(ies) from "
-            f"{schema}.association_role would orphan association rows:\n"
-            + "\n".join(blocking)
-        )
-
-
 def table_statements(plan: SchemaPlan) -> list[str]:
     """One complete SQL command per list element (idempotent where possible).
 
@@ -252,6 +216,7 @@ def table_statements(plan: SchemaPlan) -> list[str]:
         _schema_comment_ddl(plan),
         _collection_capability_table_ddl(plan),
         _collection_capability_comment_ddl(plan),
+        schema_rules.table_ddl(plan),
     ]
     if plan.association_role_rows:
         stmts.append(_association_role_table_ddl(plan))
@@ -259,6 +224,7 @@ def table_statements(plan: SchemaPlan) -> list[str]:
     for coll in plan.collections:
         stmts.append(_table_ddl(coll.table))
     stmts.append(_collection_capability_seed_ddl(plan))
+    stmts.append(schema_rules.seed_ddl(plan))
     if plan.association_role_rows:
         stmts.append(_association_role_seed_ddl(plan))
         stmts.append(_association_index_ddl(plan))
@@ -285,7 +251,7 @@ def apply_tables(conn: psycopg.Connection, plan: SchemaPlan) -> None:
     transaction.
     """
     with conn.transaction():
-        _guard_association_role_removal(conn, plan)
+        schema_rules.assert_unchanged(conn, plan)
         for stmt in table_statements(plan):
             try:
                 with conn.transaction():

@@ -4,6 +4,28 @@ geocomponents creates the `ogc.*` PostgreSQL functions for reading and writing d
 Call them with the dataset and collection names from those descriptions to read or write GeoJSON features.
 Callers do not need to know which tables or generated functions store the features.
 
+## Collection schemas
+
+| Function | Arguments | Operation | Returns |
+| --- | --- | --- | --- |
+| `ogc.schema` | `dataset text, collection text` | Build a collection's logical schema. | `jsonb` JSON Schema |
+
+The schema is based on the OGC Features Schemas Standard draft and gives a JSON Schema 2020-12 object with `type: object`, `properties`, and `required` when any property is required.
+
+| Schema keyword | Value |
+| --- | --- |
+| `type`, `format`, `maxLength` | From the applied column type; nested fields use their declared type. |
+| `format: geometry-<type>` | Geometry properties, without `type`. |
+| `enum` | Codelist values. |
+| `x-ogc-role: id` | The outward identifier when the collection declares one, otherwise `id`. |
+| `x-ogc-role: primary-geometry` | The geometry property. |
+| `x-ogc-role: reference`, `x-ogc-collectionId` | Items of a relationship property, an array of UUIDs. |
+| `readOnly: true` | Properties that write functions do not accept: server-managed fields and derived geometry. |
+| `required` | Properties clients must send: not nullable and not filled by the server. Nested objects list their own `required`. |
+| `additionalProperties: false` | Declared nested objects. |
+
+Optional properties are left out of `required`; property types never include `null`.
+
 ## Read features
 
 | Function | Arguments | Operation | Returns |

@@ -1,8 +1,8 @@
 """DB contract tests for the association_role and association tables (slice 2a).
 
 These tests prove that the description generates exactly the schema it claims to
-(§4.1 of topology_plan.md) and that the guard against unsafe property removal
-still works once links are written through the public surface.
+(§4.1 of topology_plan.md) and that reapplying it without a role keeps the
+links written through the public surface.
 """
 
 from __future__ import annotations
@@ -75,6 +75,42 @@ def _insert(collection, geom, props, *, keep_geometry=False):
 
 def _delete(collection, fid):
     return {"action": "delete", "collection": collection, "id": fid}
+
+
+def _reference(target_collection):
+    return {
+        "type": "array",
+        "items": {
+            "type": "string",
+            "format": "uuid",
+            "x-ogc-role": "reference",
+            "x-ogc-collectionId": target_collection,
+        },
+    }
+
+
+def test_logical_schema_marks_derived_geometry_read_only_and_not_required(
+    topology_conn,
+):
+    schema = topology_conn.execute(
+        "select ogc.schema('topology', 'surface')"
+    ).fetchone()[0]
+    assert schema == {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+            "id": {"type": "string", "format": "uuid", "x-ogc-role": "id"},
+            "geometry": {
+                "format": "geometry-multipolygon",
+                "x-ogc-role": "primary-geometry",
+                "readOnly": True,
+            },
+            "boundedByOuter": _reference("border1"),
+            "boundedByShared": _reference("border2"),
+            "boundedByConditional": _reference("border4"),
+            "describedByNote": _reference("NotatÅ"),
+        },
+    }
 
 
 # --------------------------------------------------------------------------
@@ -244,9 +280,7 @@ def test_dataset_with_no_relationships_applies_cleanly(db):
         conn.close()
 
 
-def test_guard_aborts_when_referenced_property_removed(topology_conn, db):
-    """apply-schema aborts unchanged when association rows reference a removed
-    property"""
+def test_apply_tables_refuses_removed_role_and_keeps_its_links(topology_conn, db):
     source_id = None
     target_id = None
     target_report = _txn(
@@ -285,7 +319,7 @@ def test_guard_aborts_when_referenced_property_removed(topology_conn, db):
 
         apply_conn = psycopg.connect(db, autocommit=True)
         try:
-            with pytest.raises(RuntimeError, match="association"):
+            with pytest.raises(ValueError, match="reset or migrate"):
                 postgis.apply_tables(apply_conn, stripped_plan)
         finally:
             apply_conn.close()
