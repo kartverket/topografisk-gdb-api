@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import logging
 from collections import Counter
 from collections.abc import AsyncIterator, Awaitable, Callable
@@ -9,11 +10,10 @@ from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import PurePosixPath
-from typing import Annotated, Any
+from typing import Annotated, Any, NoReturn
 from uuid import uuid4
 
 import httpx2
-import orjson
 from fastapi import FastAPI, Header, HTTPException, Query, Request, status
 from fastapi.middleware.cors import CORSMiddleware
 from starlette.datastructures import UploadFile
@@ -279,14 +279,18 @@ async def _publish_import_update(
     )
 
 
+def _reject_json_constant(value: str) -> NoReturn:
+    raise ValueError(f"invalid JSON constant: {value}")
+
+
 async def _load_import_document(
     body: bytes,
     publisher: ImportEventPublisher,
     base_event: dict[str, Any],
 ) -> Any:
     try:
-        return orjson.loads(body)
-    except orjson.JSONDecodeError as err:
+        return json.loads(body.decode("utf-8"), parse_constant=_reject_json_constant)
+    except (UnicodeDecodeError, ValueError) as err:
         await _publish_import_update(
             publisher,
             base_event,
