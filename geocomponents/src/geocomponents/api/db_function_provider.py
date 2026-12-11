@@ -75,52 +75,6 @@ def _as_feature_list(items) -> list[dict]:
     return [_as_feature_dict(item) for item in items]
 
 
-def _example_geometry(geometry_type: str) -> dict:
-    """A small valid example geometry so the docs show real coordinates.
-
-    Swagger builds the POST example from the schema; without this the geometry
-    example has a type but no coordinates, which isn't a postable feature.
-    """
-    ring = [[10.0, 60.0], [10.5, 60.0], [10.5, 60.5], [10.0, 60.0]]
-    coordinates = {
-        "Point": [10.0, 60.0],
-        "MultiPoint": [[10.0, 60.0], [10.5, 60.5]],
-        "LineString": [[10.0, 60.0], [10.5, 60.5]],
-        "MultiLineString": [[[10.0, 60.0], [10.5, 60.5]]],
-        "Polygon": [ring],
-        "MultiPolygon": [[ring]],
-    }
-    if geometry_type == "GeometryCollection":
-        return {"type": "GeometryCollection", "geometries": []}
-    return {
-        "type": geometry_type,
-        "coordinates": coordinates.get(geometry_type, [10.0, 60.0]),
-    }
-
-
-def _example_property(spec: dict):
-    return {"integer": 0, "number": 0, "boolean": False}.get(spec.get("type"), "string")
-
-
-def _geometry_schema(geometry_type: str, srid: int) -> dict:
-    """A GeoJSON geometry schema fixed to the collection's exact type.
-
-    The DB column is typed (``geometry(<type>, <srid>)``) and PostGIS rejects any
-    other type, so the API documents the one shape it will accept.
-    """
-    member = "geometries" if geometry_type == "GeometryCollection" else "coordinates"
-    return {
-        "type": "object",
-        "required": ["type", member],
-        "properties": {
-            "type": {"type": "string", "enum": [geometry_type]},
-            member: {"type": "array"},
-        },
-        "example": _example_geometry(geometry_type),
-        "description": f"{geometry_type} geometry (EPSG:{srid})",
-    }
-
-
 class DbFunctionProvider(BaseProvider):
     """Forwarder onto ``ogc.feature_*``; holds no SQL of its own beyond the call."""
 
@@ -130,13 +84,11 @@ class DbFunctionProvider(BaseProvider):
         self.dataset = provider_def["dataset"]
         self.collection = provider_def["collection"]
         self.geom_field = provider_def.get("geom_field", "geometry")
-        self.geometry_type = provider_def.get("geometry_type", "Point")
-        self.srid = provider_def.get("srid", 4326)
         self.upsert_field = provider_def.get("upsert_field")
         # numberMatched is optional (a full count); default on, configurable.
         self.with_matched = provider_def.get("with_matched", True)
-        # Static field metadata (no DB hit) for queryables / schema.
-        self._field_defs = provider_def.get("fields", {})
+        self._field_defs = provider_def["fields"]
+        self._geojson_schema = provider_def["geojson_schema"]
 
     # -- connection -------------------------------------------------------
     def _connect(self) -> psycopg.Connection:
@@ -150,33 +102,8 @@ class DbFunctionProvider(BaseProvider):
         return self._field_defs
 
     def get_schema(self, schema_type: SchemaType = SchemaType.item) -> tuple[str, dict]:
-        """The JSON Schema of a feature in this collection (a GeoJSON Feature).
-
-        Drives the OpenAPI POST/PUT request body and the ``/schema`` endpoint, so
-        the docs show the exact geometry type and attributes a feature carries.
-        Declared fields are included in the feature properties schema.
-        """
-        properties = {name: dict(spec) for name, spec in self._field_defs.items()}
-        schema = {
-            "type": "object",
-            "required": ["type", "geometry", "properties"],
-            "properties": {
-                "type": {"type": "string", "enum": ["Feature"]},
-                "id": {"type": "string", "readOnly": True},
-                "geometry": _geometry_schema(self.geometry_type, self.srid),
-                "properties": {"type": "object", "properties": properties},
-            },
-            # A complete, postable example (Swagger renders this verbatim).
-            "example": {
-                "type": "Feature",
-                "geometry": _example_geometry(self.geometry_type),
-                "properties": {
-                    name: _example_property(spec)
-                    for name, spec in self._field_defs.items()
-                },
-            },
-        }
-        return ("application/geo+json", schema)
+        """The GeoJSON Feature schema used by OpenAPI and /schema-geojson."""
+        return ("application/geo+json", self._geojson_schema)
 
     # -- read -------------------------------------------------------------
     @crs_transform

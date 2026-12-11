@@ -11,18 +11,31 @@ from geocomponents.api.db_function_provider import (
 )
 from geocomponents.api.pygeoapi_provider import (
     PROVIDER_PATH,
-    _field_schema,
-    _json_type,
     build_config,
 )
-from geocomponents.descriptions.models import ResolvedField
 from geocomponents.processes.registry import PROCESS_REGISTRY
 
 PUBLIC_URL = "http://example.org/datasets/cadastre/ogc_api"
 
 
+def _build_config(dataset, public_url):
+    schemas = {
+        coll.name: {
+            "properties": {
+                "id": {"type": "string", "format": "uuid", "x-ogc-role": "id"},
+                coll.geometry_field: {
+                    "format": f"geometry-{coll.geometry_type.lower()}",
+                    "x-ogc-role": "primary-geometry",
+                },
+            }
+        }
+        for coll in dataset.collections
+    }
+    return build_config(dataset, public_url, "postgresql://x", schemas)
+
+
 def _config():
-    return build_config(resolved_dataset("cadastre"), PUBLIC_URL, dsn="postgresql://x")
+    return _build_config(resolved_dataset("cadastre"), PUBLIC_URL)
 
 
 def test_resources_are_collections_plus_declared_processes():
@@ -34,11 +47,7 @@ def test_resources_are_collections_plus_declared_processes():
 
 def test_fkb_bane_config_exposes_batch_upsert_process():
     fkb_bane = resolved_dataset("fkb_bane")
-    cfg = build_config(
-        fkb_bane,
-        "http://example.org/datasets/fkb_bane/ogc_api",
-        dsn="postgresql://x",
-    )
+    cfg = _build_config(fkb_bane, "http://example.org/datasets/fkb_bane/ogc_api")
     process = cfg["resources"]["upsert-batch"]
     assert process["type"] == "process"
     assert (
@@ -49,11 +58,7 @@ def test_fkb_bane_config_exposes_batch_upsert_process():
 
 def test_fkb_bane_config_exposes_import_process_shell():
     fkb_bane = resolved_dataset("fkb_bane")
-    cfg = build_config(
-        fkb_bane,
-        "http://example.org/datasets/fkb_bane/ogc_api",
-        dsn="postgresql://x",
-    )
+    cfg = _build_config(fkb_bane, "http://example.org/datasets/fkb_bane/ogc_api")
 
     process = cfg["resources"]["import"]
     assert process["type"] == "process"
@@ -64,11 +69,7 @@ def test_fkb_bane_config_exposes_import_process_shell():
 
 def test_bygning_config_exposes_batch_upsert_process():
     bygning = resolved_dataset("bygning")
-    cfg = build_config(
-        bygning,
-        "http://example.org/datasets/bygning/ogc_api",
-        dsn="postgresql://x",
-    )
+    cfg = _build_config(bygning, "http://example.org/datasets/bygning/ogc_api")
     process = cfg["resources"]["upsert-batch"]
     assert process["type"] == "process"
     assert sorted(process["processor"]["provider_defs"]) == [
@@ -112,7 +113,7 @@ def test_import_processor_matches_gcjobs_shell_metadata_and_is_not_executable():
 
 def test_processes_are_only_the_declared_ones():
     hydro = resolved_dataset("hydro")
-    cfg = build_config(hydro, PUBLIC_URL, dsn="postgresql://x")
+    cfg = _build_config(hydro, PUBLIC_URL)
     # hydro declares no processes.
     assert all(r["type"] != "process" for r in cfg["resources"].values())
 
@@ -143,15 +144,9 @@ def test_server_url_is_the_mount_url_for_correct_links():
 
 def test_bygning_config_exposes_editable_multilinestring_collection():
     bygning = resolved_dataset("bygning")
-    cfg = build_config(
-        bygning,
-        "http://example.org/datasets/bygning/ogc_api",
-        dsn="postgresql://x",
-    )
+    cfg = _build_config(bygning, "http://example.org/datasets/bygning/ogc_api")
     provider = cfg["resources"]["bygning"]["providers"][0]
     assert provider["editable"] is True
-    assert provider["geometry_type"] == "MultiLineString"
-    assert provider["srid"] == 5972
     assert provider["upsert_field"] == "lokalid"
     assert provider["storage_crs"] == "http://www.opengis.net/def/crs/EPSG/0/5972"
     assert provider["crs"] == [
@@ -163,15 +158,9 @@ def test_bygning_config_exposes_editable_multilinestring_collection():
 
 def test_bygning_config_exposes_editable_multipolygon_collection():
     bygning = resolved_dataset("bygning")
-    cfg = build_config(
-        bygning,
-        "http://example.org/datasets/bygning/ogc_api",
-        dsn="postgresql://x",
-    )
+    cfg = _build_config(bygning, "http://example.org/datasets/bygning/ogc_api")
     provider = cfg["resources"]["bygning_omrade"]["providers"][0]
     assert provider["editable"] is True
-    assert provider["geometry_type"] == "MultiPolygon"
-    assert provider["srid"] == 5972
     assert provider["upsert_field"] == "lokalid"
     assert provider["storage_crs"] == "http://www.opengis.net/def/crs/EPSG/0/5972"
     assert provider["crs"] == [
@@ -183,15 +172,9 @@ def test_bygning_config_exposes_editable_multipolygon_collection():
 
 def test_bygning_config_exposes_editable_centerline_collection():
     bygning = resolved_dataset("bygning")
-    cfg = build_config(
-        bygning,
-        "http://example.org/datasets/bygning/ogc_api",
-        dsn="postgresql://x",
-    )
+    cfg = _build_config(bygning, "http://example.org/datasets/bygning/ogc_api")
     provider = cfg["resources"]["bygning_senterlinje"]["providers"][0]
     assert provider["editable"] is True
-    assert provider["geometry_type"] == "MultiLineString"
-    assert provider["srid"] == 5972
     assert provider["upsert_field"] == "lokalid"
     assert provider["storage_crs"] == "http://www.opengis.net/def/crs/EPSG/0/5972"
     assert provider["crs"] == [
@@ -203,15 +186,9 @@ def test_bygning_config_exposes_editable_centerline_collection():
 
 def test_bygning_config_exposes_editable_point_collection():
     bygning = resolved_dataset("bygning")
-    cfg = build_config(
-        bygning,
-        "http://example.org/datasets/bygning/ogc_api",
-        dsn="postgresql://x",
-    )
+    cfg = _build_config(bygning, "http://example.org/datasets/bygning/ogc_api")
     provider = cfg["resources"]["bygning_posisjon"]["providers"][0]
     assert provider["editable"] is True
-    assert provider["geometry_type"] == "Point"
-    assert provider["srid"] == 5972
     assert provider["upsert_field"] == "lokalid"
     assert provider["storage_crs"] == "http://www.opengis.net/def/crs/EPSG/0/5972"
     assert provider["crs"] == [
@@ -223,15 +200,9 @@ def test_bygning_config_exposes_editable_point_collection():
 
 def test_fkb_bane_config_exposes_derived_eksternpeker_upsert_field():
     fkb_bane = resolved_dataset("fkb_bane")
-    cfg = build_config(
-        fkb_bane,
-        "http://example.org/datasets/fkb_bane/ogc_api",
-        dsn="postgresql://x",
-    )
+    cfg = _build_config(fkb_bane, "http://example.org/datasets/fkb_bane/ogc_api")
     provider = cfg["resources"]["jernbaneplattformkant"]["providers"][0]
     assert provider["editable"] is True
-    assert provider["geometry_type"] == "MultiLineString"
-    assert provider["srid"] == 5973
     assert provider["upsert_field"] == "identifikasjon.lokalid"
     assert provider["storage_crs"] == "http://www.opengis.net/def/crs/EPSG/0/5973"
 
@@ -242,61 +213,6 @@ def test_wgs84_collections_keep_default_crs_behaviour():
     assert "storage_crs" not in provider
     assert "crs" not in provider
     assert "always_xy" not in provider
-
-
-# --------------------------------------------------------------------------
-# _json_type and _field_schema — pre-code suspects (Commit 6)
-# --------------------------------------------------------------------------
-
-
-def test_json_type_jsonb_maps_to_object():
-    """Pre-code suspect: jsonb must map to 'object', not the catch-all 'string'."""
-    assert _json_type("jsonb") == "object"
-
-
-def test_field_schema_jsonb_empty_sub_fields_produces_object_with_empty_properties():
-    """Pre-code suspect: JSONB with no sub-fields must not raise — emits
-    type:object with an empty properties dict."""
-    fld = ResolvedField("obj", "jsonb", sub_fields=())
-    assert _field_schema(fld) == {"type": "object", "properties": {}}
-
-
-def test_field_schema_jsonb_depth2_nesting_recurses():
-    """Pre-code suspect: JSONB-inside-JSONB must produce nested properties,
-    confirming the recursion handles arbitrary depth."""
-    inner = ResolvedField("inner", "jsonb", sub_fields=(ResolvedField("x", "text"),))
-    outer = ResolvedField("outer", "jsonb", sub_fields=(inner,))
-    schema = _field_schema(outer)
-    assert schema["properties"]["inner"]["type"] == "object"
-    assert schema["properties"]["inner"]["properties"]["x"]["type"] == "string"
-
-
-def test_field_schema_advertises_string_length_at_nested_levels():
-    inner = ResolvedField("name", "varchar(4)", max_length=4)
-    outer = ResolvedField("details", "jsonb", sub_fields=(inner,))
-    assert _field_schema(inner) == {"type": "string", "maxLength": 4}
-    assert _field_schema(outer)["properties"]["name"] == _field_schema(inner)
-
-
-def test_field_schema_codelist_values_wins_over_doc_enum():
-    """Pre-code suspect: when both codelist_values and enum are set,
-    codelist_values (enforced) must appear in the schema enum — not the doc hint."""
-    fld = ResolvedField(
-        "medium",
-        "text",
-        codelist_values=("ASFALT", "GRUS"),
-        enum=("hint_a", "hint_b"),
-    )
-    schema = _field_schema(fld)
-    assert schema["enum"] == ["ASFALT", "GRUS"]
-
-
-def test_field_schema_uses_doc_enum_when_no_codelist_values():
-    """Pre-code suspect: documented enum hints must appear when there are no
-    codelist values, so authors can express constraints without a full CodeList."""
-    fld = ResolvedField("medium", "text", enum=("A", "B", "C"))
-    schema = _field_schema(fld)
-    assert schema["enum"] == ["A", "B", "C"]
 
 
 # --------------------------------------------------------------------------

@@ -824,26 +824,6 @@ def test_depth2_nesting_resolves_correctly():
     assert leaf.sql_type == "text"
 
 
-def test_enum_propagates_to_resolved_field():
-    dataset = DatasetDef.model_validate(
-        {
-            "name": "x",
-            "srid": 4326,
-            "collections": [
-                {
-                    "name": "c",
-                    "fields": [
-                        {"name": "medium", "type": "string", "enum": ["T", "U", "V"]}
-                    ],
-                }
-            ],
-        }
-    )
-    ds = resolve_dataset(dataset)
-    medium = ds.collections[0].fields[0]
-    assert medium.enum == ("T", "U", "V")
-
-
 def test_indexable_propagates_to_resolved_field():
     dataset = DatasetDef.model_validate(
         {
