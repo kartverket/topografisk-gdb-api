@@ -12,10 +12,10 @@ assertions pin the examples.
 
 from __future__ import annotations
 
+import json
 import uuid
 from http import HTTPStatus
 
-import orjson
 import pytest
 from fixtures.collection_cases import (
     COLLECTION_CASES,
@@ -133,9 +133,9 @@ def test_topology_collection_capability_matches_feature_model(
     client, case: CollectionCase
 ):
     """Simple collections are writable; topology collections reject writes (405)."""
-    empty = orjson.dumps(
+    empty = json.dumps(
         {"type": "Feature", "geometry": _GEOM_MULTIPOLYGON, "properties": {}}
-    ).decode()
+    )
     items = f"{_api(case.dataset)}/collections/{case.collection.name}/items"
     opts = client.options(items).headers.get("Allow", "")
     assert "POST" not in opts
@@ -178,9 +178,9 @@ def test_405_on_non_editable_collection_advertises_all_allowed_methods(
     """RFC 9110 §15.5.6: a 405 must list every method the resource
     supports in Allow. Both /items and /items/{id} support GET, HEAD, OPTIONS
     regardless of editability."""
-    empty = orjson.dumps(
+    empty = json.dumps(
         {"type": "Feature", "geometry": _GEOM_MULTIPOLYGON, "properties": {}}
-    ).decode()
+    )
     items = f"{_api(case.dataset)}/collections/{case.collection.name}/items"
     expected = {"GET", "HEAD", "OPTIONS"}
     # /items rejects POST for non-editable
@@ -307,7 +307,7 @@ def test_golden_cadastre_crud_and_patch_roundtrip(client):
 
     r = client.post(
         f"{api}/collections/parcels/items",
-        content=orjson.dumps(feat).decode(),
+        content=json.dumps(feat),
         headers={"content-type": "application/geo+json"},
     )
     assert r.status_code == HTTPStatus.CREATED
@@ -316,7 +316,7 @@ def test_golden_cadastre_crud_and_patch_roundtrip(client):
     # PATCH changes only 'label'; 'status' is untouched.
     r = client.patch(
         f"{api}/collections/parcels/items/{fid}",
-        content=orjson.dumps({"properties": {"label": "B"}}).decode(),
+        content=json.dumps({"properties": {"label": "B"}}),
         headers={"content-type": "application/geo+json"},
     )
     assert r.status_code == HTTPStatus.NO_CONTENT
@@ -348,7 +348,7 @@ def test_golden_bbox_filter(client):
     }
     r = client.post(
         f"{api}/collections/parcels/items",
-        content=orjson.dumps(feat).decode(),
+        content=json.dumps(feat),
         headers={"content-type": "application/geo+json"},
     )
     fid = r.headers["Location"].rstrip("/").split("/")[-1]
@@ -389,7 +389,7 @@ def test_bane_upsert_is_idempotent_by_business_key(client, dataset_name):
     }
     first = client.post(
         url,
-        content=orjson.dumps(feature),
+        content=json.dumps(feature),
         headers={"content-type": "application/geo+json"},
     )
     assert first.status_code == HTTPStatus.OK
@@ -397,7 +397,7 @@ def test_bane_upsert_is_idempotent_by_business_key(client, dataset_name):
     feature["properties"]["informasjon"] = "replaced"
     second = client.post(
         url,
-        content=orjson.dumps(feature),
+        content=json.dumps(feature),
         headers={"content-type": "application/geo+json"},
     )
     assert second.status_code == HTTPStatus.OK
@@ -421,7 +421,7 @@ def test_golden_conformance_includes_part4_even_though_dataset_has_topology(clie
 def test_golden_process_execution_echoes(client):
     r = client.post(
         f"{_api('cadastre')}/processes/hello/execution",
-        content=orjson.dumps({"inputs": {"name": "world"}}).decode(),
+        content=json.dumps({"inputs": {"name": "world"}}),
         headers={"content-type": "application/json"},
     )
     assert r.status_code == HTTPStatus.OK
@@ -432,7 +432,7 @@ def test_fkb_bane_batch_upsert_process_executes(client):
     lok = str(uuid.UUID(int=0xBA7C))
     r = client.post(
         f"{_api('fkb_bane')}/processes/upsert-batch/execution",
-        content=orjson.dumps(
+        content=json.dumps(
             {
                 "inputs": {
                     "collection": "jernbaneplattformkant",
@@ -457,7 +457,7 @@ def test_fkb_bane_batch_upsert_process_executes(client):
                     ],
                 }
             }
-        ).decode(),
+        ),
         headers={"content-type": "application/json"},
     )
     assert r.status_code == HTTPStatus.OK
@@ -476,7 +476,7 @@ def test_post_items_rejects_application_json_with_415(offline_client):
     body into create."""
     r = offline_client.post(
         f"{_api('cadastre')}/collections/parcels/items",
-        content=orjson.dumps({"filter": "true"}).decode(),
+        content=json.dumps({"filter": "true"}),
         headers={"content-type": "application/json"},
     )
     assert r.status_code == HTTPStatus.UNSUPPORTED_MEDIA_TYPE
@@ -495,9 +495,9 @@ def test_post_items_rejects_unknown_content_type_with_415(offline_client):
 def test_post_items_accepts_geojson_with_charset_parameter(offline_client):
     """Guards against regressing the prefix-match to strict equality: real
     clients send ``application/geo+json; charset=utf-8``."""
-    body = orjson.dumps(
+    body = json.dumps(
         {"type": "Feature", "geometry": _GEOM_MULTIPOLYGON, "properties": {}}
-    ).decode()
+    )
     r = offline_client.post(
         f"{_api('cadastre')}/collections/parcels/items",
         content=body,

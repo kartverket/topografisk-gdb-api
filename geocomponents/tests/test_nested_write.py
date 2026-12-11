@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
+import json
 from dataclasses import dataclass
 
-import orjson
 import psycopg
 import pytest
 from conftest import _schema_conn
@@ -97,7 +97,7 @@ def _create(conn, feature) -> str:
     return str(
         conn.execute(
             "select ogc.feature_create(%s, %s, %s)",
-            (_DS, _COLL, orjson.dumps(feature).decode()),
+            (_DS, _COLL, json.dumps(feature)),
         ).fetchone()[0]
     )
 
@@ -105,7 +105,7 @@ def _create(conn, feature) -> str:
 def _update(conn, fid: str, feature) -> bool:
     return conn.execute(
         "select ogc.feature_update(%s, %s, %s, %s)",
-        (_DS, _COLL, fid, orjson.dumps(feature).decode()),
+        (_DS, _COLL, fid, json.dumps(feature)),
     ).fetchone()[0]
 
 

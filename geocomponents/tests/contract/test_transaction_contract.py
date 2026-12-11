@@ -8,10 +8,10 @@ table layout or generated internal function names.
 
 from __future__ import annotations
 
+import json
 from dataclasses import dataclass
 from uuid import UUID, uuid4
 
-import orjson
 import psycopg
 import pytest
 from fixtures.collection_cases import COLLECTION_CASES, CollectionCase
@@ -57,7 +57,7 @@ def _item(cur, ds, coll, fid):
 def _create(cur, ds, coll, feature):
     cur.execute(
         "select ogc.feature_create(%s,%s,%s)",
-        (ds, coll, orjson.dumps(feature).decode()),
+        (ds, coll, json.dumps(feature)),
     )
     return cur.fetchone()[0]
 
@@ -70,7 +70,7 @@ def _delete(cur, ds, coll, fid):
 def _transaction(cur, dataset, document):
     cur.execute(
         "select ogc.transaction(%s,%s)",
-        (dataset, orjson.dumps(document).decode()),
+        (dataset, json.dumps(document)),
     )
     return cur.fetchone()[0]
 

@@ -2,11 +2,11 @@
 
 from __future__ import annotations
 
+import json
 import uuid as _uuid_mod
 from dataclasses import dataclass
 from pathlib import Path
 
-import orjson
 import psycopg
 import pytest
 import yaml
@@ -69,7 +69,7 @@ def _plain_feature() -> dict:
 def _create(conn, feature, *, coll: str = _COLL) -> str:
     row = conn.execute(
         "select ogc.feature_create(%s, %s, %s)",
-        (_DS, coll, orjson.dumps(feature).decode()),
+        (_DS, coll, json.dumps(feature)),
     ).fetchone()
     return str(row[0])
 
@@ -77,7 +77,7 @@ def _create(conn, feature, *, coll: str = _COLL) -> str:
 def _replace(conn, fid: str, feature) -> bool:
     row = conn.execute(
         "select ogc.feature_replace(%s, %s, %s, %s)",
-        (_DS, _COLL, fid, orjson.dumps(feature).decode()),
+        (_DS, _COLL, fid, json.dumps(feature)),
     ).fetchone()
     return row[0]
 
@@ -85,7 +85,7 @@ def _replace(conn, fid: str, feature) -> bool:
 def _update(conn, fid: str, feature) -> bool:
     row = conn.execute(
         "select ogc.feature_update(%s, %s, %s, %s)",
-        (_DS, _COLL, fid, orjson.dumps(feature).decode()),
+        (_DS, _COLL, fid, json.dumps(feature)),
     ).fetchone()
     return row[0]
 
@@ -93,7 +93,7 @@ def _update(conn, fid: str, feature) -> bool:
 def _upsert(conn, feature) -> str:
     row = conn.execute(
         "select ogc.feature_upsert(%s, %s, %s)",
-        (_DS, _COLL, orjson.dumps(feature).decode()),
+        (_DS, _COLL, json.dumps(feature)),
     ).fetchone()
     return str(row[0])
 
@@ -310,7 +310,7 @@ def test_simple_collection_round_trips_declared_fields_without_oi(
             _DS,
             _PLAIN,
             new_id,
-            orjson.dumps({"properties": {"feltØ": "etter"}}).decode(),
+            json.dumps({"properties": {"feltØ": "etter"}}),
         ),
     ).fetchone()[0]
     assert updated is True

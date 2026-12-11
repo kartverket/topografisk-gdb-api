@@ -12,10 +12,11 @@ not physical names.**
 
 from __future__ import annotations
 
+import json
 from contextlib import contextmanager
 from http import HTTPStatus
+from typing import NoReturn
 
-import orjson
 import psycopg
 import psycopg.errors
 from pygeoapi.crs import crs_transform
@@ -48,15 +49,27 @@ def _rethrow_pg_raise():
         raise
 
 
+def _reject_json_constant(value: str) -> NoReturn:
+    raise ValueError(f"invalid JSON constant: {value}")
+
+
+def _json_text(value) -> str:
+    return json.dumps(value, ensure_ascii=False, allow_nan=False)
+
+
 def _as_feature_dict(item) -> dict:
     if isinstance(item, (bytes, bytearray, str)):
-        return orjson.loads(item)
+        if isinstance(item, (bytes, bytearray)):
+            item = item.decode("utf-8")
+        return json.loads(item, parse_constant=_reject_json_constant)
     return item
 
 
 def _as_feature_list(items) -> list[dict]:
     if isinstance(items, (bytes, bytearray, str)):
-        items = orjson.loads(items)
+        if isinstance(items, (bytes, bytearray)):
+            items = items.decode("utf-8")
+        items = json.loads(items, parse_constant=_reject_json_constant)
     if not isinstance(items, list):
         raise ProviderQueryError("request body must be a JSON array of features")
     return [_as_feature_dict(item) for item in items]
@@ -219,7 +232,7 @@ class DbFunctionProvider(BaseProvider):
         with _rethrow_pg_raise(), self._connect() as conn, conn.cursor() as cur:
             cur.execute(
                 "select ogc.feature_create(%s, %s, %s)",
-                (self.dataset, self.collection, orjson.dumps(feature).decode()),
+                (self.dataset, self.collection, _json_text(feature)),
             )
             return str(cur.fetchone()[0])
 
@@ -230,7 +243,7 @@ class DbFunctionProvider(BaseProvider):
         with _rethrow_pg_raise(), self._connect() as conn, conn.cursor() as cur:
             cur.execute(
                 "select ogc.feature_upsert(%s, %s, %s)",
-                (self.dataset, self.collection, orjson.dumps(feature).decode()),
+                (self.dataset, self.collection, _json_text(feature)),
             )
             return str(cur.fetchone()[0])
 
@@ -244,7 +257,7 @@ class DbFunctionProvider(BaseProvider):
             cur.execute(
                 "select ogc.feature_upsert(%s, %s, feature) "
                 "from jsonb_array_elements(%s::jsonb) as payload(feature)",
-                (self.dataset, self.collection, orjson.dumps(features).decode()),
+                (self.dataset, self.collection, _json_text(features)),
             )
             return [str(identifier) for (identifier,) in cur.fetchall()]
 
@@ -258,7 +271,7 @@ class DbFunctionProvider(BaseProvider):
                     self.dataset,
                     self.collection,
                     identifier,
-                    orjson.dumps(feature).decode(),
+                    _json_text(feature),
                 ),
             )
             ok = cur.fetchone()[0]
@@ -276,7 +289,7 @@ class DbFunctionProvider(BaseProvider):
                     self.dataset,
                     self.collection,
                     identifier,
-                    orjson.dumps(feature).decode(),
+                    _json_text(feature),
                 ),
             )
             ok = cur.fetchone()[0]

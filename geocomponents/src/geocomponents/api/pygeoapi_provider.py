@@ -21,7 +21,8 @@ provider; the gateway never imports pygeoapi.
 
 from __future__ import annotations
 
-import orjson
+import json
+
 import pygeoapi.api as core_api
 import pygeoapi.api.itemtypes as itemtypes_api
 import pygeoapi.api.processes as processes_api
@@ -387,7 +388,11 @@ async def _describe_collections(api_: API, request: Request, cid) -> Response:
     else:
         headers, status, content = core_api.describe_collections(api_, api_request, cid)
         if "json" in headers.get("Content-Type", "").lower():
-            content = orjson.dumps(_strip_queryables_links(orjson.loads(content)))
+            content = json.dumps(
+                _strip_queryables_links(json.loads(content)),
+                ensure_ascii=False,
+                allow_nan=False,
+            ).encode("utf-8")
             headers.pop("Content-Length", None)
         content = apply_gzip(headers, content)
     return Response(content, status_code=status, headers=headers)
