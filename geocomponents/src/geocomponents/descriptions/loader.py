@@ -95,7 +95,6 @@ def _resolve_field(
             "jsonb",
             fld.required,
             sub_fields=sub,
-            enum=tuple(fld.enum),
             indexable=fld.indexable,
         )
 
@@ -114,7 +113,6 @@ def _resolve_field(
             fld.required,
             codelist=fld.codelist,
             auto_increment=fld.auto_increment,
-            enum=tuple(fld.enum),
             indexable=fld.indexable,
             codelist_values=tuple(v.code for v in cl.values),
         )
@@ -132,7 +130,6 @@ def _resolve_field(
             else BUILTIN_SQL_TYPES[fld.type],
             fld.required,
             auto_increment=fld.auto_increment,
-            enum=tuple(fld.enum),
             indexable=fld.indexable,
             max_length=fld.max_length,
         )

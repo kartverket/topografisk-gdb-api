@@ -24,6 +24,10 @@ from fixtures.collection_cases import (
     CollectionCase,
 )
 from fixtures.features import _GEOM, _OMIT_GEOMETRY, _field_value, _sample_feature
+from fixtures.schema_examples import (
+    expected_logical_schema,
+    schema_example_description,
+)
 
 from geocomponents.descriptions.loader import resolve_dataset
 from geocomponents.descriptions.models import DatasetDef
@@ -45,41 +49,15 @@ def _item(cur, ds, coll, fid):
 
 
 def test_logical_schema_of_simple_collection(db, simple_description):
-    simple_description["codelists"] = [
-        {"name": "status", "values": [{"code": "active"}, {"code": "retired"}]}
-    ]
-    simple_description["collections"][0]["fields"].append(
-        {"name": "status", "codelist": "status"}
+    dataset = resolve_dataset(
+        DatasetDef.model_validate(schema_example_description(simple_description))
     )
-    dataset = resolve_dataset(DatasetDef.model_validate(simple_description))
     with _schema_conn(db, build_schema_plan(dataset)) as conn:
         schema = conn.execute(
             "select ogc.schema(%s, 'with_oi')",
             (dataset.name,),
         ).fetchone()[0]
-    assert schema == {
-        "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "type": "object",
-        "properties": {
-            "geometry": {
-                "format": "geometry-linestring",
-                "x-ogc-role": "primary-geometry",
-            },
-            "label": {"type": "string", "maxLength": 4},
-            "identification": {
-                "type": "object",
-                "properties": {
-                    "testoi": {"type": "string", "format": "uuid", "x-ogc-role": "id"}
-                },
-                "additionalProperties": False,
-            },
-            "status": {
-                "type": "string",
-                "enum": ["active", "retired"],
-            },
-        },
-        "required": ["geometry", "identification"],
-    }
+    assert schema == expected_logical_schema()
 
 
 def _create(cur, ds, coll, feature):

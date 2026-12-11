@@ -98,8 +98,6 @@ class FieldDef(BaseModel):
     description: str | None = None
     # Nested sub-fields for type:object columns (stored as JSONB).
     fields: list[FieldDef] = Field(default_factory=list)
-    # Documentation-only enum values; not enforced at the DB level.
-    enum: list[str] = Field(default_factory=list)
     # When True, the schema builder emits an index for this field.
     indexable: bool = False
 
@@ -294,8 +292,6 @@ class ResolvedField:
     auto_increment: bool = False
     # Non-empty for type:object fields; contains the resolved sub-fields.
     sub_fields: tuple[ResolvedField, ...] = field(default_factory=tuple)
-    # Documentation-only enum values (not DB-enforced).
-    enum: tuple[str, ...] = field(default_factory=tuple)
     # True when the schema builder should emit an index for this field.
     indexable: bool = False
     # Actual code values from the referenced CodeList (used for DB validation).

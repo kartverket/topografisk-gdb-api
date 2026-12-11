@@ -26,12 +26,6 @@ def test_object_field_with_empty_fields_raises():
         FieldDef.model_validate({"name": "f", "type": "object"})
 
 
-def test_enum_alongside_type_does_not_count_as_type_source():
-    fld = FieldDef.model_validate({"name": "f", "type": "string", "enum": ["a", "b"]})
-    assert fld.enum == ["a", "b"]
-    assert fld.type == "string"
-
-
 def test_valid_object_field_with_sub_fields_parses():
     fld = FieldDef.model_validate(
         {
@@ -322,12 +316,6 @@ def test_object_field_with_codelist_also_set_raises():
                 "fields": [{"name": "sub", "type": "string"}],
             }
         )
-
-
-def test_empty_enum_list_is_valid():
-    """Post-code suspect: enum:[] should not trigger any validation error."""
-    fld = FieldDef.model_validate({"name": "f", "type": "string", "enum": []})
-    assert fld.enum == []
 
 
 def test_collection_empty_server_managed_is_valid():

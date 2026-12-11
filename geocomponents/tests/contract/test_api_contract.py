@@ -15,8 +15,11 @@ from __future__ import annotations
 import json
 import uuid
 from http import HTTPStatus
+from urllib.parse import quote
 
+import psycopg
 import pytest
+from conftest import _schema_conn
 from fixtures.collection_cases import (
     COLLECTION_CASES,
     DATASETS,
@@ -24,10 +27,18 @@ from fixtures.collection_cases import (
     TOPOLOGY_CASES,
     CollectionCase,
 )
+from fixtures.schema_examples import (
+    expected_geojson_schema,
+    expected_logical_schema,
+    schema_example_description,
+)
 from starlette.testclient import TestClient
 
 from geocomponents.api.pygeoapi_provider import PygeoapiProvider
+from geocomponents.descriptions.loader import resolve_dataset
+from geocomponents.descriptions.models import DatasetDef
 from geocomponents.gateway.mounter import build_gateway
+from geocomponents.schema.build import build_schema_plan
 
 BASE_URL = "http://localhost:8000"
 _GEOM_MULTIPOLYGON = {
@@ -39,14 +50,6 @@ _GEOM_MULTIPOLYGON = {
 @pytest.fixture
 def client(db, datasets):
     gw = build_gateway(datasets, PygeoapiProvider(dsn=db), base_url=BASE_URL)
-    return TestClient(gw)
-
-
-@pytest.fixture
-def offline_client(datasets):
-    # The OpenAPI doc, the feature schema, collection links and parameter
-    # rejection are all derived from the description and need no database.
-    gw = build_gateway(datasets, PygeoapiProvider(dsn="host=unused"), base_url=BASE_URL)
     return TestClient(gw)
 
 
@@ -62,8 +65,8 @@ def _api(dataset_name: str) -> str:
     DATASETS,
     ids=[dataset.name.replace("_", "-") for dataset in DATASETS],
 )
-def test_gateway_cors_applies_to_mounted_dataset_routes(offline_client, dataset):
-    response = offline_client.get(
+def test_gateway_cors_applies_to_mounted_dataset_routes(client, dataset):
+    response = client.get(
         f"{_api(dataset.name)}/?f=json",
         headers={"origin": "https://example.no"},
     )
@@ -89,13 +92,12 @@ def test_landing_and_collections_listed_for_every_dataset(client, dataset):
     DATASETS,
     ids=[dataset.name.replace("_", "-") for dataset in DATASETS],
 )
-def test_html_landing_is_isolated_per_dataset(dataset):
+def test_html_landing_is_isolated_per_dataset(db, dataset):
     # Regression: pygeoapi memoizes the translated config in a process-global
     # cache keyed only by locale, which leaked the first dataset's HTML chrome
-    # (links/title/static) into every dataset's page. Landing-page HTML needs no
-    # DB, so this runs without one. (Vacuous with a single dataset.)
+    # (links/title/static) into every dataset's page. (Vacuous with a single dataset.)
     client = TestClient(
-        build_gateway(DATASETS, PygeoapiProvider(dsn="host=unused"), base_url=BASE_URL)
+        build_gateway(DATASETS, PygeoapiProvider(dsn=db), base_url=BASE_URL)
     )
     html = client.get(f"{_api(dataset.name)}/?f=html").text
     assert f"/datasets/{dataset.name}/ogc_api" in html
@@ -219,18 +221,18 @@ def test_declared_processes_are_exactly_what_the_dataset_lists(client, dataset):
     DATASETS,
     ids=[dataset.name.replace("_", "-") for dataset in DATASETS],
 )
-def test_openapi_omits_unimplemented_job_management(offline_client, dataset):
+def test_openapi_omits_unimplemented_job_management(client, dataset):
     # Processes run synchronously with no job store; the async /jobs paths that
     # pygeoapi would advertise are pruned so nothing dangles.
-    oas = offline_client.get(f"{_api(dataset.name)}/openapi?f=json").json()
+    oas = client.get(f"{_api(dataset.name)}/openapi?f=json").json()
     assert not any(p.startswith("/jobs") for p in oas["paths"])
 
 
-def test_openapi_post_items_documents_only_a_geojson_create(offline_client):
+def test_openapi_post_items_documents_only_a_geojson_create(client):
     # The create example must describe a GeoJSON Feature with the collection's
     # exact geometry — not an empty schema, and not the CQL2 query-by-POST body
     # (application/json + a 200 FeatureCollection) that pygeoapi bundles in.
-    oas = offline_client.get(f"{_api('cadastre')}/openapi?f=json").json()
+    oas = client.get(f"{_api('cadastre')}/openapi?f=json").json()
     post = oas["paths"]["/collections/parcels/items"]["post"]
     assert list(post["requestBody"]["content"]) == ["application/geo+json"]
     assert "200" not in post["responses"] and "201" in post["responses"]
@@ -239,32 +241,44 @@ def test_openapi_post_items_documents_only_a_geojson_create(offline_client):
     assert schema["properties"]["geometry"]["properties"]["type"]["enum"] == [
         "MultiPolygon"
     ]
-    # A complete, postable example: right geometry type *with* coordinates.
-    example = schema["example"]
-    assert example["geometry"]["type"] == "MultiPolygon"
-    assert example["geometry"]["coordinates"]  # non-empty
+    # Swagger builds the request example; the geometry example supplies
+    # coordinates it cannot generate.
+    example = schema["properties"]["geometry"]["example"]
+    assert example["type"] == "MultiPolygon"
+    assert example["coordinates"]  # non-empty
 
 
-def test_openapi_advertises_upsert_only_for_configured_collections(offline_client):
-    fkb_bane_oas = offline_client.get(f"{_api('fkb_bane')}/openapi?f=json").json()
+def test_openapi_advertises_upsert_only_for_configured_collections(client):
+    fkb_bane_oas = client.get(f"{_api('fkb_bane')}/openapi?f=json").json()
     assert "/collections/jernbaneplattformkant/items:upsert" in fkb_bane_oas["paths"]
-    cadastre_oas = offline_client.get(f"{_api('cadastre')}/openapi?f=json").json()
+    cadastre_oas = client.get(f"{_api('cadastre')}/openapi?f=json").json()
     assert not any(path.endswith("items:upsert") for path in cadastre_oas["paths"])
 
 
 @pytest.mark.parametrize(
     "case", COLLECTION_CASES, ids=[case.id for case in COLLECTION_CASES]
 )
-def test_collection_schema_endpoint_describes_the_feature(
-    offline_client, case: CollectionCase
+def test_collection_schema_endpoint_describes_the_applied_collection(
+    client, db, case: CollectionCase
 ):
-    r = offline_client.get(
-        f"{_api(case.dataset)}/collections/{case.collection.name}/schema"
-    )
+    r = client.get(f"{_api(case.dataset)}/collections/{case.collection.name}/schema")
     assert r.status_code == HTTPStatus.OK
     schema = r.json()
-    assert schema["properties"]["type"]["enum"] == ["Feature"]
-    assert schema["properties"]["geometry"]["properties"]["type"]["enum"] == [
+    assert r.headers["content-type"] == "application/schema+json"
+    with psycopg.connect(db) as conn:
+        expected = conn.execute(
+            "select ogc.schema(%s, %s)", (case.dataset, case.collection.name)
+        ).fetchone()[0]
+    expected["$id"] = (
+        f"{BASE_URL}{_api(case.dataset)}/collections/"
+        f"{quote(case.collection.name, safe='')}/schema"
+    )
+    assert schema == expected
+    feature = client.get(
+        f"{_api(case.dataset)}/collections/{case.collection.name}/schema-geojson"
+    ).json()
+    assert feature["properties"]["type"]["enum"] == ["Feature"]
+    assert feature["properties"]["geometry"]["properties"]["type"]["enum"] == [
         case.collection.geometry_type
     ]
 
@@ -272,25 +286,111 @@ def test_collection_schema_endpoint_describes_the_feature(
 @pytest.mark.parametrize(
     "case", COLLECTION_CASES, ids=[case.id for case in COLLECTION_CASES]
 )
-def test_collections_do_not_advertise_the_deferred_queryables(
-    offline_client, case: CollectionCase
+def test_collections_link_to_logical_schema_without_unsupported_formats(
+    client, case: CollectionCase
 ):
     # queryables belongs with real filtering (deferred to the DB dispatch); the
     # schema link, now routed, stays.
-    links = offline_client.get(
+    links = client.get(
         f"{_api(case.dataset)}/collections/{case.collection.name}?f=json"
     ).json()["links"]
     rels = [ln["rel"] for ln in links]
     assert not any(r.rstrip("/").endswith("queryables") for r in rels)
     assert any(r.rstrip("/").endswith("schema") for r in rels)
+    assert "describedby" not in rels
+    assert not any(
+        ln["type"] == "text/html" and ln["rel"].rstrip("/").endswith("schema")
+        for ln in links
+    )
     assert "items" in rels
 
 
-def test_cql_filter_is_refused_until_the_db_supports_it(offline_client):
-    # Better an honest 400 than silently returning unfiltered results.
-    r = offline_client.get(
-        f"{_api('cadastre')}/collections/parcels/items?filter=label='x'"
+def test_geojson_feature_response_links_to_its_schema(client):
+    collection_path = f"{_api('cadastre')}/collections/parcels"
+    feature = {
+        "type": "Feature",
+        "geometry": _GEOM_MULTIPOLYGON,
+        "properties": {"label": "schema-link"},
+    }
+    created = client.post(
+        f"{collection_path}/items",
+        content=json.dumps(feature),
+        headers={"content-type": "application/geo+json"},
     )
+    assert created.status_code == HTTPStatus.CREATED
+    item_url = created.headers["Location"]
+    try:
+        response = client.get(f"{item_url}?f=json")
+        assert response.status_code == HTTPStatus.OK
+        assert response.json()["type"] == "Feature"
+        assert response.json()["properties"]["label"] == "schema-link"
+        assert response.headers["Link"] == (
+            f"<{BASE_URL}{collection_path}/schema-geojson>; "
+            'rel="describedby"; type="application/schema+json"'
+        )
+        assert "Link" not in client.get(f"{item_url}?f=html").headers
+        assert "Link" not in client.get(f"{collection_path}/items?f=json").headers
+        assert (
+            "Link"
+            not in client.get(f"{collection_path}/items/{uuid.uuid4()}?f=json").headers
+        )
+    finally:
+        client.delete(item_url)
+
+
+def test_applied_schema_drives_both_endpoints_and_openapi_after_yaml_changes(
+    db, simple_description
+):
+    simple_description = schema_example_description(simple_description)
+    applied = resolve_dataset(DatasetDef.model_validate(simple_description))
+    with _schema_conn(db, build_schema_plan(applied)):
+        simple_description["collections"][0]["fields"][0]["max_length"] = 20
+        simple_description["collections"][0]["geometry"]["type"] = "Point"
+        simple_description["collections"][0]["fields"].append(
+            {"name": "unapplied", "type": "integer", "required": True}
+        )
+        simple_description["codelists"][0]["values"] = [{"code": "unapplied"}]
+        changed = resolve_dataset(DatasetDef.model_validate(simple_description))
+        app = build_gateway([changed], PygeoapiProvider(dsn=db), base_url=BASE_URL)
+
+    client = TestClient(app)
+    path = f"{_api(applied.name)}/collections/with_oi"
+    logical = client.get(f"{path}/schema")
+    assert logical.status_code == HTTPStatus.OK
+    assert logical.headers["content-type"] == "application/schema+json"
+    assert logical.json() == {
+        **expected_logical_schema(),
+        "$id": f"{BASE_URL}{path}/schema",
+    }
+
+    geojson = client.get(f"{path}/schema-geojson")
+    assert geojson.status_code == HTTPStatus.OK
+    assert geojson.headers["content-type"] == "application/schema+json"
+    assert geojson.json() == expected_geojson_schema()
+    oas = client.get(f"{_api(applied.name)}/openapi?f=json").json()
+    post = oas["paths"]["/collections/with_oi/items"]["post"]
+    assert post["requestBody"]["content"]["application/geo+json"]["schema"] == (
+        expected_geojson_schema()
+    )
+
+    links = client.get(f"{path}?f=json").json()["links"]
+    assert not any(link["rel"] == "describedby" for link in links)
+    assert not any(
+        link["type"] == "text/html" and link["rel"].rstrip("/").endswith("schema")
+        for link in links
+    )
+
+
+def test_missing_applied_collection_prevents_startup(db, simple_description):
+    simple_description["name"] = "missing_schema"
+    dataset = resolve_dataset(DatasetDef.model_validate(simple_description))
+    with pytest.raises(RuntimeError, match=r"missing_schema\.with_oi"):
+        build_gateway([dataset], PygeoapiProvider(dsn=db), base_url=BASE_URL)
+
+
+def test_cql_filter_is_refused_until_the_db_supports_it(client):
+    # Better an honest 400 than silently returning unfiltered results.
+    r = client.get(f"{_api('cadastre')}/collections/parcels/items?filter=label='x'")
     assert r.status_code == HTTPStatus.BAD_REQUEST
 
 
@@ -470,11 +570,11 @@ def test_fkb_bane_batch_upsert_process_executes(client):
 # ===========================================================================
 # POST /items media-type discipline (Comment 6)
 # ===========================================================================
-def test_post_items_rejects_application_json_with_415(offline_client):
+def test_post_items_rejects_application_json_with_415(client):
     """application/json on POST /items is the Part 3/5 query-by-POST body
     (CQL2). Query-by-POST isn't implemented; reject rather than misroute the
     body into create."""
-    r = offline_client.post(
+    r = client.post(
         f"{_api('cadastre')}/collections/parcels/items",
         content=json.dumps({"filter": "true"}),
         headers={"content-type": "application/json"},
@@ -483,8 +583,8 @@ def test_post_items_rejects_application_json_with_415(offline_client):
     assert r.headers.get("Accept-Post") == "application/geo+json"
 
 
-def test_post_items_rejects_unknown_content_type_with_415(offline_client):
-    r = offline_client.post(
+def test_post_items_rejects_unknown_content_type_with_415(client):
+    r = client.post(
         f"{_api('cadastre')}/collections/parcels/items",
         content="plain text",
         headers={"content-type": "text/plain"},
@@ -492,22 +592,27 @@ def test_post_items_rejects_unknown_content_type_with_415(offline_client):
     assert r.status_code == HTTPStatus.UNSUPPORTED_MEDIA_TYPE
 
 
-def test_post_items_accepts_geojson_with_charset_parameter(offline_client):
+def test_post_items_accepts_geojson_with_charset_parameter(client):
     """Guards against regressing the prefix-match to strict equality: real
     clients send ``application/geo+json; charset=utf-8``."""
     body = json.dumps(
-        {"type": "Feature", "geometry": _GEOM_MULTIPOLYGON, "properties": {}}
+        {
+            "type": "Feature",
+            "geometry": _GEOM_MULTIPOLYGON,
+            "properties": {"label": "charset-test"},
+        }
     )
-    r = offline_client.post(
+    r = client.post(
         f"{_api('cadastre')}/collections/parcels/items",
         content=body,
         headers={"content-type": "application/geo+json; charset=utf-8"},
     )
-    assert r.status_code != HTTPStatus.UNSUPPORTED_MEDIA_TYPE
+    assert r.status_code == HTTPStatus.CREATED
+    client.delete(r.headers["Location"])
 
 
-def test_post_items_rejects_missing_content_type_with_415(offline_client):
-    r = offline_client.post(
+def test_post_items_rejects_missing_content_type_with_415(client):
+    r = client.post(
         f"{_api('cadastre')}/collections/parcels/items",
         content=b"",
     )
