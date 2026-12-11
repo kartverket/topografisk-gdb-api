@@ -69,8 +69,6 @@ def test_query_transforms_projected_storage_crs_to_default_crs84(monkeypatch):
         "collection": "bygning",
         "id_field": "id",
         "geom_field": "geometry",
-        "geometry_type": "MultiLineString",
-        "srid": 5972,
         "storage_crs": "http://www.opengis.net/def/crs/EPSG/0/5972",
         "crs": [
             "http://www.opengis.net/def/crs/OGC/1.3/CRS84",
@@ -78,6 +76,7 @@ def test_query_transforms_projected_storage_crs_to_default_crs84(monkeypatch):
         ],
         "always_xy": True,
         "fields": {},
+        "geojson_schema": {},
     }
     provider = DbFunctionProvider(provider_def)
     feature_collection = {

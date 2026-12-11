@@ -12,6 +12,8 @@ Two commands are used to construct the database and API:
 - `serve` loads the descriptions again and mounts an API for each dataset.
 
 The API reads and writes features through database functions rather than constructing its own storage model.
+At startup, `serve` reads `ogc.schema` for each collection named in the descriptions, caches their logical schemas, and derives and derives GeoJSON Feature schema for Swagger API docs.
+Startup fails if a named collection has no applied database schema.
 
 The responsibilities are split across four components:
 
@@ -28,6 +30,7 @@ The database handles feature storage and validation; the API exposes it using OG
 
 ## Changes to descriptions
 
-Both stages must use the intended version of the description.
+Both stages must use the intended version of the description for routing and database writes.
 Applying the schema creates missing structures, such as a new collection, but does not migrate existing tables or columns when their definitions change.
 Those changes need a manual database migration; re-running `apply-schema` alone is not enough.
+Until a migration is applied, both advertised schemas reflect the applied database rules rather than changed field definitions in the description.

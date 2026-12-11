@@ -8,7 +8,7 @@ For one dataset it builds:
   * a thin Starlette sub-app whose routes only delegate to pygeoapi's OGC
     functions (``core_api.*`` / ``itemtypes_api.*`` / ``processes_api.*``).
 
-All OGC behaviour (GeoJSON, hypermedia links, paging envelope, conformance,
+All OGC behavior (GeoJSON, hypermedia links, paging envelope, conformance,
 process execution) is pygeoapi's; we add only the per-dataset routing glue,
 because pygeoapi's shipped Starlette app is a single env-driven global with no
 ``create_app(config)`` factory.
@@ -22,7 +22,10 @@ provider; the gateway never imports pygeoapi.
 from __future__ import annotations
 
 import json
+from http import HTTPStatus
+from urllib.parse import quote
 
+import psycopg
 import pygeoapi.api as core_api
 import pygeoapi.api.itemtypes as itemtypes_api
 import pygeoapi.api.processes as processes_api
@@ -37,11 +40,11 @@ from starlette.responses import JSONResponse, Response
 from starlette.routing import Route
 from starlette.types import ASGIApp
 
+from geocomponents.api.geojson_schema import geojson_feature_schema, primary_geometry
 from geocomponents.config import database_dsn
 from geocomponents.descriptions.models import (
     ResolvedCollection,
     ResolvedDataset,
-    ResolvedField,
 )
 from geocomponents.processes.registry import PROCESS_REGISTRY
 
@@ -74,47 +77,15 @@ class _NoConfigCache(dict):
 _l10n._cfg_cache = _NoConfigCache()
 
 
-# --------------------------------------------------------------------------
-# Config generation
-# --------------------------------------------------------------------------
-def _json_type(sql_type: str) -> str:
-    s = sql_type.lower()
-    if s == "integer":
-        return "integer"
-    if s in ("double precision", "real", "numeric"):
-        return "number"
-    if s == "boolean":
-        return "boolean"
-    if s == "jsonb":
-        return "object"
-    return "string"
-
-
-def _field_schema(fld: ResolvedField) -> dict:
-    """Return a JSON Schema fragment for one resolved field."""
-    if fld.sql_type == "jsonb":
-        return {
-            "type": "object",
-            "properties": {sf.name: _field_schema(sf) for sf in fld.sub_fields},
-        }
-    schema: dict = {"type": _json_type(fld.sql_type)}
-    if fld.max_length is not None:
-        schema["maxLength"] = fld.max_length
-    # Enforced codelist values take priority over documentation-only enum hints.
-    values = fld.codelist_values or fld.enum
-    if values:
-        schema["enum"] = list(values)
-    return schema
-
-
-def _provider_fields(coll: ResolvedCollection) -> dict:
-    return {f.name: _field_schema(f) for f in coll.fields}
+def _collection_url(public_url: str, collection: str) -> str:
+    return f"{public_url}/collections/{quote(collection, safe='')}"
 
 
 def _collection_resource(
-    dataset: ResolvedDataset, coll: ResolvedCollection, dsn: str
+    dataset: ResolvedDataset, coll: ResolvedCollection, dsn: str, schema: dict
 ) -> dict:
     storage_crs = _storage_crs_uri(dataset.srid)
+    geojson_schema = geojson_feature_schema(schema)
     return {
         "type": "collection",
         "title": coll.title,
@@ -129,17 +100,16 @@ def _collection_resource(
                 "name": PROVIDER_PATH,
                 "data": dsn,
                 "id_field": coll.id_field,
-                "geom_field": coll.geometry_field,
+                "geom_field": primary_geometry(schema)[0],
                 # Writes only for simple-feature collections (topology = reads only).
                 "editable": coll.supports_crud,
                 # OGC identifiers carried to the provider (no physical names):
                 "dataset": dataset.name,
                 "collection": coll.name,
-                "fields": _provider_fields(coll),
-                # Geometry type/srid so the provider can describe its own schema.
-                "geometry_type": coll.geometry_type,
-                "srid": dataset.srid,
                 "upsert_field": coll.upsert_field,
+                "fields": geojson_schema["properties"]["properties"]["properties"],
+                "logical_schema": schema,
+                "geojson_schema": geojson_schema,
                 **(
                     {
                         "storage_crs": storage_crs,
@@ -154,7 +124,9 @@ def _collection_resource(
     }
 
 
-def _process_resource(dataset: ResolvedDataset, process_id: str, dsn: str) -> dict:
+def _process_resource(
+    dataset: ResolvedDataset, process_id: str, dsn: str, schemas: dict[str, dict]
+) -> dict:
     resource = {
         "type": "process",
         "processor": {
@@ -165,7 +137,9 @@ def _process_resource(dataset: ResolvedDataset, process_id: str, dsn: str) -> di
     }
     if process_id == "upsert-batch":
         provider_defs = {
-            coll.name: _collection_resource(dataset, coll, dsn)["providers"][0]
+            coll.name: _collection_resource(dataset, coll, dsn, schemas[coll.name])[
+                "providers"
+            ][0]
             for coll in dataset.collections
             if coll.supports_upsert
         }
@@ -173,14 +147,17 @@ def _process_resource(dataset: ResolvedDataset, process_id: str, dsn: str) -> di
     return resource
 
 
-def build_config(dataset: ResolvedDataset, public_url: str, dsn: str) -> dict:
+def build_config(
+    dataset: ResolvedDataset, public_url: str, dsn: str, schemas: dict[str, dict]
+) -> dict:
+    """Build the pygeoapi config from a dataset and its applied logical schemas."""
     resources: dict[str, dict] = {
-        coll.name: _collection_resource(dataset, coll, dsn)
+        coll.name: _collection_resource(dataset, coll, dsn, schemas[coll.name])
         for coll in dataset.collections
     }
     # OGC API - Processes: only the processes this dataset declares.
     for process_id in dataset.processes:
-        resources[process_id] = _process_resource(dataset, process_id, dsn)
+        resources[process_id] = _process_resource(dataset, process_id, dsn, schemas)
 
     return {
         "server": {
@@ -235,6 +212,28 @@ def build_config(dataset: ResolvedDataset, public_url: str, dsn: str) -> dict:
         },
         "resources": resources,
     }
+
+
+def _load_schemas(
+    dataset: ResolvedDataset, dsn: str, public_url: str
+) -> dict[str, dict]:
+    """Load each collection's applied logical schema, with ``$id`` as its URL."""
+    schemas = {}
+    with psycopg.connect(dsn) as conn:
+        for collection in dataset.collections:
+            try:
+                row = conn.execute(
+                    "select ogc.schema(%s, %s)", (dataset.name, collection.name)
+                ).fetchone()
+            except psycopg.Error as err:
+                raise RuntimeError(
+                    f"could not load applied schema for {dataset.name}.{collection.name}"
+                ) from err
+            schemas[collection.name] = {
+                **row[0],
+                "$id": f"{_collection_url(public_url, collection.name)}/schema",
+            }
+    return schemas
 
 
 # --------------------------------------------------------------------------
@@ -381,7 +380,7 @@ def _tailor_oas(oas: dict, dataset: ResolvedDataset) -> dict:
 
 
 async def _describe_collections(api_: API, request: Request, cid) -> Response:
-    """``describe_collections`` with the dangling ``/queryables`` link removed."""
+    """Keep JSON collection links aligned with supported schema resources."""
     api_request = await APIRequest.from_starlette(request, api_.locales)
     if not api_request.is_valid():
         headers, status, content = api_.get_format_exception(api_request)
@@ -389,7 +388,7 @@ async def _describe_collections(api_: API, request: Request, cid) -> Response:
         headers, status, content = core_api.describe_collections(api_, api_request, cid)
         if "json" in headers.get("Content-Type", "").lower():
             content = json.dumps(
-                _strip_queryables_links(json.loads(content)),
+                _strip_unsupported_links(json.loads(content)),
                 ensure_ascii=False,
                 allow_nan=False,
             ).encode("utf-8")
@@ -398,27 +397,41 @@ async def _describe_collections(api_: API, request: Request, cid) -> Response:
     return Response(content, status_code=status, headers=headers)
 
 
-def _collection_schema(api_: API, cid) -> Response:
-    """Serve the feature JSON Schema from the provider (backs the schema link)."""
-    res = api_.config["resources"].get(cid)
-    if res is None:
+def _collection_schema_endpoint(api_: API, schema_key: str):
+    """Serve the cached provider schema stored under ``schema_key``."""
+
+    async def endpoint(request: Request) -> Response:
+        cid = request.path_params["collection_id"]
+        res = api_.config["resources"].get(cid)
+        if res is None or res["type"] != "collection":
+            return JSONResponse(
+                {"code": "NotFound", "description": f"collection {cid} not found"},
+                status_code=404,
+            )
         return JSONResponse(
-            {"code": "NotFound", "description": f"collection {cid} not found"},
-            status_code=404,
+            res["providers"][0][schema_key], media_type="application/schema+json"
         )
-    provider = load_plugin("provider", res["providers"][0])
-    _mimetype, doc = provider.get_schema()
-    return JSONResponse(doc, media_type="application/schema+json")
+
+    return endpoint
 
 
-def _strip_queryables_links(obj):
-    """Remove dangling ``queryables`` hypermedia links (endpoint deferred).
+def _link_feature_schema(response: Response, public_url: str, cid: str) -> Response:
+    """Link a successful GeoJSON Feature response to its GeoJSON schema."""
+    media_type = response.headers.get("content-type", "").split(";")[0]
+    if response.status_code == HTTPStatus.OK and media_type in (
+        "application/json",
+        "application/geo+json",
+    ):
+        schema_url = f"{_collection_url(public_url, cid)}/schema-geojson"
+        response.headers.append(
+            "Link",
+            f'<{schema_url}>; rel="describedby"; type="application/schema+json"',
+        )
+    return response
 
-    ``describe_collections`` always links each collection to ``/queryables``,
-    which we don't route yet. Walk the response and drop those links so the
-    machine contract doesn't promise an endpoint that 404s. The ``schema`` link
-    is left intact — it now resolves.
-    """
+
+def _strip_unsupported_links(obj):
+    """Remove links to deferred queryables and unsupported HTML schemas."""
     if isinstance(obj, dict):
         links = obj.get("links")
         if isinstance(links, list):
@@ -426,12 +439,16 @@ def _strip_queryables_links(obj):
                 ln
                 for ln in links
                 if not str(ln.get("rel", "")).rstrip("/").endswith("queryables")
+                and not (
+                    str(ln.get("rel", "")).rstrip("/").endswith("schema")
+                    and ln.get("type") == "text/html"
+                )
             ]
         for value in obj.values():
-            _strip_queryables_links(value)
+            _strip_unsupported_links(value)
     elif isinstance(obj, list):
         for value in obj:
-            _strip_queryables_links(value)
+            _strip_unsupported_links(value)
     return obj
 
 
@@ -463,9 +480,6 @@ def _build_starlette_app(api_: API) -> Starlette:
         return await _describe_collections(
             api_, request, request.path_params.get("collection_id")
         )
-
-    async def schema(request: Request):
-        return _collection_schema(api_, request.path_params["collection_id"])
 
     # -- /items : one handler per verb, dispatched by a map (see routes) ----
     async def _list_items(request: Request, cid):
@@ -533,9 +547,10 @@ def _build_starlette_app(api_: API) -> Starlette:
 
     # -- /items/{item_id} : one handler per verb, dispatched by a map -------
     async def _get_item(request: Request, cid, iid):
-        return await _execute(
+        response = await _execute(
             api_, itemtypes_api.get_collection_item, request, cid, iid
         )
+        return _link_feature_schema(response, api_.config["server"]["url"], cid)
 
     async def _options_item(_request: Request, cid, _iid):
         # Writable verbs (PUT/PATCH/DELETE) advertised only when editable.
@@ -613,7 +628,14 @@ def _build_starlette_app(api_: API) -> Starlette:
         Route("/conformance", conformance),
         Route("/collections", collections),
         Route("/collections/{collection_id}", collections),
-        Route("/collections/{collection_id}/schema", schema),
+        Route(
+            "/collections/{collection_id}/schema",
+            _collection_schema_endpoint(api_, "logical_schema"),
+        ),
+        Route(
+            "/collections/{collection_id}/schema-geojson",
+            _collection_schema_endpoint(api_, "geojson_schema"),
+        ),
         Route(
             "/collections/{collection_id}/items",
             collection_items,
@@ -650,7 +672,9 @@ class PygeoapiProvider:
         self._dsn = dsn or database_dsn()
 
     def build_app(self, dataset: ResolvedDataset, public_url: str) -> ASGIApp:
-        config = build_config(dataset, public_url.rstrip("/"), self._dsn)
+        public_url = public_url.rstrip("/")
+        schemas = _load_schemas(dataset, self._dsn, public_url)
+        config = build_config(dataset, public_url, self._dsn, schemas)
         openapi = _tailor_oas(get_oas(config), dataset)
         api_ = API(config, openapi)
         return _build_starlette_app(api_)
