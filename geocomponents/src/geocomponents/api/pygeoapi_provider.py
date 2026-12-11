@@ -430,7 +430,7 @@ def _strip_queryables_links(obj):
     return obj
 
 
-def _build_starlette_app(api_: API) -> Starlette:
+def _build_starlette_app(api_: API) -> Starlette:  # noqa: C901, refactoring starlette initialization was out of scope when rule was added
     def _resource(cid):
         return api_.config["resources"].get(cid)
 
