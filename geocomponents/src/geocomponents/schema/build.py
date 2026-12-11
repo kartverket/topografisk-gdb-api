@@ -15,6 +15,7 @@ from __future__ import annotations
 from geocomponents.descriptions.models import (
     ResolvedCollection,
     ResolvedDataset,
+    ResolvedField,
     ResolvedRelationship,
 )
 from geocomponents.schema.plan import (
@@ -88,45 +89,65 @@ def _nested_field_plan(
     )
 
 
-def _build_table(  # noqa: PLR0912
-    schema: str, coll: ResolvedCollection, srid: int
-) -> TablePlan:
+def _build_jsonb_column(coll: ResolvedCollection, fld: ResolvedField):
+    server_supplied_paths = set(coll.server_managed_paths)
+    if coll.outward_identifier_path is not None:
+        server_supplied_paths.add(coll.outward_identifier_path)
+    # Translate server_managed_paths entries for this field into
+    # ColumnPlan injection metadata.  Only consider paths whose first
+    # dot-segment matches this field's name.
+    strip_keys: list[str] = []
+    id_inject_key: str | None = None
+    write_inject: list[tuple[str, str]] = []
+
+    for path, rule in coll.server_managed_paths.items():
+        parts = path.split(".", 1)
+        if len(parts) == 2 and parts[0] == fld.name:  # noqa: PLR2004
+            sub_key = parts[1]
+            if rule == "outward_identifier":
+                strip_keys.append(sub_key)
+                id_inject_key = sub_key
+            elif rule == "timestamp_iso":
+                strip_keys.append(sub_key)
+                write_inject.append((sub_key, "now()::text"))
+
+    # The standalone `outward_identifier:` key is stored separately from
+    # `server_managed_paths`.  If it targets a sub-field of this JSONB
+    # column, apply the same strip-on-write / inject-on-read behavior.
+    if coll.outward_identifier_path is not None:
+        oi_parts = coll.outward_identifier_path.split(".", 1)
+        if len(oi_parts) == 2 and oi_parts[0] == fld.name:  # noqa: PLR2004
+            sub_key = oi_parts[1]
+            if sub_key not in strip_keys:
+                strip_keys.append(sub_key)
+            id_inject_key = sub_key
+
+    return ColumnPlan(
+        fld.name,
+        fld.sql_type,
+        nullable=not fld.required,
+        strip_keys=tuple(strip_keys),
+        id_inject_key=id_inject_key,
+        write_inject=tuple(write_inject),
+        nested_fields=tuple(
+            _nested_field_plan(
+                child,
+                path=fld.name,
+                server_supplied_paths=server_supplied_paths,
+            )
+            for child in fld.sub_fields
+        ),
+    )
+
+
+def _build_table(schema: str, coll: ResolvedCollection, srid: int) -> TablePlan:
     columns: list[ColumnPlan] = _standard_columns()
     indexes: list[IndexPlan] = []
 
     for fld in coll.fields:
         if fld.sql_type == "jsonb":
-            server_supplied_paths = set(coll.server_managed_paths)
-            if coll.outward_identifier_path is not None:
-                server_supplied_paths.add(coll.outward_identifier_path)
-            # Translate server_managed_paths entries for this field into
-            # ColumnPlan injection metadata.  Only consider paths whose first
-            # dot-segment matches this field's name.
-            strip_keys: list[str] = []
-            id_inject_key: str | None = None
-            write_inject: list[tuple[str, str]] = []
-
-            for path, rule in coll.server_managed_paths.items():
-                parts = path.split(".", 1)
-                if len(parts) == 2 and parts[0] == fld.name:  # noqa: PLR2004
-                    sub_key = parts[1]
-                    if rule == "outward_identifier":
-                        strip_keys.append(sub_key)
-                        id_inject_key = sub_key
-                    elif rule == "timestamp_iso":
-                        strip_keys.append(sub_key)
-                        write_inject.append((sub_key, "now()::text"))
-
-            # The standalone `outward_identifier:` key is stored separately from
-            # `server_managed_paths`.  If it targets a sub-field of this JSONB
-            # column, apply the same strip-on-write / inject-on-read behavior.
-            if coll.outward_identifier_path is not None:
-                oi_parts = coll.outward_identifier_path.split(".", 1)
-                if len(oi_parts) == 2 and oi_parts[0] == fld.name:  # noqa: PLR2004
-                    sub_key = oi_parts[1]
-                    if sub_key not in strip_keys:
-                        strip_keys.append(sub_key)
-                    id_inject_key = sub_key
+            jsonb_column = _build_jsonb_column(coll, fld)
+            columns.append(jsonb_column)
 
             # Functional indexes for directly indexable sub-fields.
             # Description names contain no quotes in JSON keys.
@@ -134,25 +155,6 @@ def _build_table(  # noqa: PLR0912
                 if sf.indexable:
                     expr = f"(\"{fld.name}\"->>'{sf.name}')"
                     indexes.append(IndexPlan(expr))
-
-            columns.append(
-                ColumnPlan(
-                    fld.name,
-                    fld.sql_type,
-                    nullable=not fld.required,
-                    strip_keys=tuple(strip_keys),
-                    id_inject_key=id_inject_key,
-                    write_inject=tuple(write_inject),
-                    nested_fields=tuple(
-                        _nested_field_plan(
-                            child,
-                            path=fld.name,
-                            server_supplied_paths=server_supplied_paths,
-                        )
-                        for child in fld.sub_fields
-                    ),
-                )
-            )
         else:
             # Check for single-segment server_managed path matching this field.
             server_write_expr: str | None = None

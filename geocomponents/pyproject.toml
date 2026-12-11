@@ -108,6 +108,7 @@ select = [
     "PD",      # pandas-vet
     # --- Refactor hints ---
     "PLR",     # pylint refactor (magic values, complexity, ...)
+    "C901",    # checks for functions with a high McCabe complexity
 ]
 ignore = []
 
