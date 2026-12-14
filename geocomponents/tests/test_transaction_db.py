@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
+import json
 from uuid import uuid4
 
-import orjson
 import psycopg
 import pytest
 
@@ -21,7 +21,7 @@ _FEATURE = {
 def _transaction(cur, dataset, document):
     cur.execute(
         "select ogc.transaction(%s,%s)",
-        (dataset, orjson.dumps(document).decode()),
+        (dataset, json.dumps(document)),
     )
     return cur.fetchone()[0]
 

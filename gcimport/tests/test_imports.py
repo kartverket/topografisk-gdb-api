@@ -1571,13 +1571,14 @@ def test_place_requires_inherited_crs() -> None:
     assert "place requires coordRefSys" in " ".join(response.json()["detail"]["errors"])
 
 
-def test_rejects_invalid_json() -> None:
+@pytest.mark.parametrize("body", [b"{", b"\xff", b'{"value": NaN}', b"\xff\xfe{\x00"])
+def test_rejects_invalid_json(body: bytes) -> None:
     with _test_client(
         httpx2.MockTransport(lambda _request: httpx2.Response(204))
     ) as client:
         response = client.post(
             "/imports?profile=fkb_bane",
-            files={"file": ("bane.json", b"{", "application/json")},
+            files={"file": ("bane.json", body, "application/json")},
         )
 
     assert response.status_code == 400

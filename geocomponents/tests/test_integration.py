@@ -6,10 +6,10 @@ HTTP CRUD roundtrip. If any seam is broken, this single readable test fails.
 
 from __future__ import annotations
 
+import json
 import uuid
 from http import HTTPStatus
 
-import orjson
 import pyproj
 import pytest
 from conftest import _schema_conn
@@ -201,7 +201,7 @@ def test_description_to_api_crud_roundtrip(db, datasets):
     # 2. create a parcel
     r = client.post(
         f"{API}/collections/parcels/items",
-        content=orjson.dumps(PARCEL).decode(),
+        content=json.dumps(PARCEL),
         headers={"content-type": "application/geo+json"},
     )
     assert r.status_code == HTTPStatus.CREATED
@@ -215,7 +215,7 @@ def test_description_to_api_crud_roundtrip(db, datasets):
     # 4. partial update
     client.patch(
         f"{API}/collections/parcels/items/{fid}",
-        content=orjson.dumps({"properties": {"label": "updated"}}).decode(),
+        content=json.dumps({"properties": {"label": "updated"}}),
         headers={"content-type": "application/geo+json"},
     )
 
@@ -247,7 +247,7 @@ def test_bygning_upsert_roundtrip(db, datasets):
     client = _client(db, datasets)
     first = client.post(
         f"{BYGNING_API}/collections/bygning/items:upsert",
-        content=orjson.dumps(BYGNING).decode(),
+        content=json.dumps(BYGNING),
         headers={"content-type": "application/geo+json"},
     )
     assert first.status_code == HTTPStatus.OK
@@ -257,7 +257,7 @@ def test_bygning_upsert_roundtrip(db, datasets):
     replaced["properties"]["informasjon"] = "updated"
     second = client.post(
         f"{BYGNING_API}/collections/bygning/items:upsert",
-        content=orjson.dumps(replaced).decode(),
+        content=json.dumps(replaced),
         headers={"content-type": "application/geo+json"},
     )
     assert second.status_code == HTTPStatus.OK
@@ -292,9 +292,9 @@ def test_bygning_batch_upsert_process_roundtrip(db, datasets):
 
     response = client.post(
         f"{BYGNING_API}/processes/upsert-batch/execution",
-        content=orjson.dumps(
+        content=json.dumps(
             {"inputs": {"collection": "bygning", "features": [BYGNING, second]}}
-        ).decode(),
+        ),
         headers={"content-type": "application/json"},
     )
 
@@ -318,7 +318,7 @@ def test_bygning_omrade_upsert_roundtrip(db, datasets):
 
     first = client.post(
         f"{BYGNING_API}/collections/bygning_omrade/items:upsert",
-        content=orjson.dumps(BYGNING_OMRADE).decode(),
+        content=json.dumps(BYGNING_OMRADE),
         headers={"content-type": "application/geo+json"},
     )
     assert first.status_code == HTTPStatus.OK
@@ -328,7 +328,7 @@ def test_bygning_omrade_upsert_roundtrip(db, datasets):
     replaced["properties"]["informasjon"] = "updated"
     second = client.post(
         f"{BYGNING_API}/collections/bygning_omrade/items:upsert",
-        content=orjson.dumps(replaced).decode(),
+        content=json.dumps(replaced),
         headers={"content-type": "application/geo+json"},
     )
     assert second.status_code == HTTPStatus.OK
@@ -346,7 +346,7 @@ def test_bygning_senterlinje_upsert_roundtrip(db, datasets):
 
     first = client.post(
         f"{BYGNING_API}/collections/bygning_senterlinje/items:upsert",
-        content=orjson.dumps(BYGNING_SENTERLINJE).decode(),
+        content=json.dumps(BYGNING_SENTERLINJE),
         headers={"content-type": "application/geo+json"},
     )
     assert first.status_code == HTTPStatus.OK
@@ -356,7 +356,7 @@ def test_bygning_senterlinje_upsert_roundtrip(db, datasets):
     replaced["properties"]["informasjon"] = "updated"
     second = client.post(
         f"{BYGNING_API}/collections/bygning_senterlinje/items:upsert",
-        content=orjson.dumps(replaced).decode(),
+        content=json.dumps(replaced),
         headers={"content-type": "application/geo+json"},
     )
     assert second.status_code == HTTPStatus.OK
@@ -386,7 +386,7 @@ def test_bygning_posisjon_upsert_roundtrip(db, datasets):
 
     first = client.post(
         f"{BYGNING_API}/collections/bygning_posisjon/items:upsert",
-        content=orjson.dumps(BYGNING_POSISJON).decode(),
+        content=json.dumps(BYGNING_POSISJON),
         headers={"content-type": "application/geo+json"},
     )
     assert first.status_code == HTTPStatus.OK
@@ -396,7 +396,7 @@ def test_bygning_posisjon_upsert_roundtrip(db, datasets):
     replaced["properties"]["informasjon"] = "updated"
     second = client.post(
         f"{BYGNING_API}/collections/bygning_posisjon/items:upsert",
-        content=orjson.dumps(replaced).decode(),
+        content=json.dumps(replaced),
         headers={"content-type": "application/geo+json"},
     )
     assert second.status_code == HTTPStatus.OK
@@ -430,7 +430,7 @@ def test_create_with_invalid_codelist_value_returns_422(db, datasets):
     }
     r = _client(db, datasets).post(
         f"{API}/collections/parcels/items",
-        content=orjson.dumps(feature).decode(),
+        content=json.dumps(feature),
         headers={"content-type": "application/geo+json"},
     )
     assert r.status_code == HTTPStatus.UNPROCESSABLE_ENTITY
@@ -442,7 +442,7 @@ def test_create_with_invalid_geometry_returns_422(db, datasets):
     feature = {**PARCEL, "geometry": _INVALID_GEOM}
     r = _client(db, datasets).post(
         f"{API}/collections/parcels/items",
-        content=orjson.dumps(feature).decode(),
+        content=json.dumps(feature),
         headers={"content-type": "application/geo+json"},
     )
     assert r.status_code == HTTPStatus.UNPROCESSABLE_ENTITY
@@ -471,7 +471,7 @@ def test_client_uuid_lokalid_becomes_row_id_and_versjonid_is_server_managed(
     }
     r = ident_client.post(
         f"{_IDENT_API}/collections/line/items",
-        content=orjson.dumps(feature).decode(),
+        content=json.dumps(feature),
         headers={"content-type": "application/geo+json"},
     )
     assert r.status_code == HTTPStatus.CREATED
@@ -497,7 +497,7 @@ def test_outward_identifier_injects_lokalid_and_versjonid_when_absent(ident_clie
     }
     r = ident_client.post(
         f"{_IDENT_API}/collections/line/items",
-        content=orjson.dumps(feature).decode(),
+        content=json.dumps(feature),
         headers={"content-type": "application/geo+json"},
     )
     assert r.status_code == HTTPStatus.CREATED

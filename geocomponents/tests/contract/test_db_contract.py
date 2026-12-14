@@ -11,9 +11,9 @@ apply to any dataset. A couple of *fixed* golden assertions pin the examples.
 
 from __future__ import annotations
 
+import json
 from uuid import uuid4
 
-import orjson
 import psycopg
 import pytest
 from fixtures.collection_cases import (
@@ -42,7 +42,7 @@ def _item(cur, ds, coll, fid):
 def _create(cur, ds, coll, feature):
     cur.execute(
         "select ogc.feature_create(%s,%s,%s)",
-        (ds, coll, orjson.dumps(feature).decode()),
+        (ds, coll, json.dumps(feature)),
     )
     return cur.fetchone()[0]
 
@@ -50,7 +50,7 @@ def _create(cur, ds, coll, feature):
 def _replace(cur, ds, coll, fid, feature):
     cur.execute(
         "select ogc.feature_replace(%s,%s,%s,%s)",
-        (ds, coll, fid, orjson.dumps(feature).decode()),
+        (ds, coll, fid, json.dumps(feature)),
     )
     return cur.fetchone()[0]
 
@@ -58,7 +58,7 @@ def _replace(cur, ds, coll, fid, feature):
 def _update(cur, ds, coll, fid, feature):
     cur.execute(
         "select ogc.feature_update(%s,%s,%s,%s)",
-        (ds, coll, fid, orjson.dumps(feature).decode()),
+        (ds, coll, fid, json.dumps(feature)),
     )
     return cur.fetchone()[0]
 
@@ -71,7 +71,7 @@ def _delete(cur, ds, coll, fid):
 def _upsert(cur, ds, coll, feature):
     cur.execute(
         "select ogc.feature_upsert(%s,%s,%s)",
-        (ds, coll, orjson.dumps(feature).decode()),
+        (ds, coll, json.dumps(feature)),
     )
     return cur.fetchone()[0]
 
@@ -169,9 +169,9 @@ def test_simple_collections_support_full_crud_roundtrip(case: CollectionCase, co
                     case.dataset,
                     coll.name,
                     fid,
-                    orjson.dumps(
+                    json.dumps(
                         {"properties": {changed.name: _field_value(changed, 1)}}
-                    ).decode(),
+                    ),
                 ),
             )
             props = _item(cur, case.dataset, coll.name, fid)["properties"]
