@@ -306,26 +306,11 @@ def _validate_bounds(
         )
 
 
-def resolve_dataset(dataset: DatasetDef) -> ResolvedDataset:
-    if dataset.name.casefold() in {"ogc", "topogdb"}:
-        raise DescriptionError(f"dataset name {dataset.name!r} is reserved")
+def _prepare_collections(dataset: DatasetDef):
     codelists: dict[str, CodeList] = {c.name: c for c in dataset.codelists}
-    targeted_collections = {
-        rel.target for coll in dataset.collections for rel in coll.relationships
-    }
-    collection_names = {c.name for c in dataset.collections}
-    collections_by_name = {c.name: c for c in dataset.collections}
-
-    unknown_processes = set(dataset.processes) - known_process_ids()
-    if unknown_processes:
-        raise DescriptionError(
-            f"dataset '{dataset.name}': unknown process(es) "
-            f"{sorted(unknown_processes)} (known: {sorted(known_process_ids())})"
-        )
 
     prepared_collections: list[PreparedCollection] = []
     resolved_fields_by_collection: dict[str, tuple[ResolvedField, ...]] = {}
-    resolved_collections: list[ResolvedCollection] = []
     for coll in dataset.collections:
         where = f"dataset '{dataset.name}' / collection '{coll.name}'"
         _validate_collection_name(coll.name, where=where)
@@ -395,6 +380,28 @@ def resolve_dataset(dataset: DatasetDef) -> ResolvedDataset:
             )
         )
 
+    return prepared_collections, resolved_fields_by_collection
+
+
+def resolve_dataset(dataset: DatasetDef) -> ResolvedDataset:
+    if dataset.name.casefold() in {"ogc", "topogdb"}:
+        raise DescriptionError(f"dataset name {dataset.name!r} is reserved")
+    targeted_collections = {
+        rel.target for coll in dataset.collections for rel in coll.relationships
+    }
+    collection_names = {c.name for c in dataset.collections}
+    collections_by_name = {c.name: c for c in dataset.collections}
+
+    unknown_processes = set(dataset.processes) - known_process_ids()
+    if unknown_processes:
+        raise DescriptionError(
+            f"dataset '{dataset.name}': unknown process(es) "
+            f"{sorted(unknown_processes)} (known: {sorted(known_process_ids())})"
+        )
+
+    prepared_collections, resolved_fields_by_collection = _prepare_collections(dataset)
+
+    resolved_collections: list[ResolvedCollection] = []
     for prepared in prepared_collections:
         _validate_bounds(
             prepared.collection,

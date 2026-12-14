@@ -77,7 +77,7 @@ def _build_dat_lookup(data: dict) -> dict[str, dict]:
     return {entry["UUID"]: entry for entry in data.get("DefaultAttributeTypes", [])}
 
 
-def _convert_attr(
+def _convert_attr(  # noqa: C901, will be changed in a PR currently in progress (2026-12-11)
     attr: dict,
     dat_by_uuid: dict[str, dict],
     codelists: dict[str, dict],  # name → codelist dict; mutated
