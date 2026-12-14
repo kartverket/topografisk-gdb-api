@@ -9,9 +9,9 @@ Cases 3 and 6 earn their place:
 
 from __future__ import annotations
 
+import json
 from dataclasses import dataclass
 
-import orjson
 import psycopg
 import pytest
 from conftest import _schema_conn
@@ -181,7 +181,7 @@ def _feature(geometry: dict | None) -> dict:
 def _create(conn, collection: str, geometry: dict | None) -> str:
     row = conn.execute(
         "select ogc.feature_create(%s, %s, %s)",
-        (_DS, collection, orjson.dumps(_feature(geometry)).decode()),
+        (_DS, collection, json.dumps(_feature(geometry))),
     ).fetchone()
     return str(row[0])
 
@@ -189,7 +189,7 @@ def _create(conn, collection: str, geometry: dict | None) -> str:
 def _update(conn, collection: str, fid: str, feature: dict) -> bool:
     row = conn.execute(
         "select ogc.feature_update(%s, %s, %s, %s)",
-        (_DS, collection, fid, orjson.dumps(feature).decode()),
+        (_DS, collection, fid, json.dumps(feature)),
     ).fetchone()
     return row[0]
 
@@ -197,7 +197,7 @@ def _update(conn, collection: str, fid: str, feature: dict) -> bool:
 def _replace(conn, collection: str, fid: str, feature: dict) -> bool:
     row = conn.execute(
         "select ogc.feature_replace(%s, %s, %s, %s)",
-        (_DS, collection, fid, orjson.dumps(feature).decode()),
+        (_DS, collection, fid, json.dumps(feature)),
     ).fetchone()
     return row[0]
 
@@ -240,7 +240,7 @@ def test_create_nullable_geometry_with_null_stores_null(geom_conn):
     feature = {"type": "Feature", "geometry": None, "properties": {}}
     fid = geom_conn.execute(
         "select ogc.feature_create(%s, %s, %s)",
-        (_DS, "nullable_line", orjson.dumps(feature).decode()),
+        (_DS, "nullable_line", json.dumps(feature)),
     ).fetchone()[0]
     assert _fetch(geom_conn, "nullable_line", fid)["geometry"] is None
 
@@ -250,7 +250,7 @@ def test_create_nullable_geometry_without_member_is_rejected(geom_conn):
     with pytest.raises(psycopg.Error) as exc:
         geom_conn.execute(
             "select ogc.feature_create(%s, %s, %s)",
-            (_DS, "nullable_line", orjson.dumps(feature).decode()),
+            (_DS, "nullable_line", json.dumps(feature)),
         )
     assert exc.value.sqlstate == "P0001"
 
@@ -260,7 +260,7 @@ def test_required_geometry_rejects_null(geom_conn):
     with pytest.raises(psycopg.Error) as exc:
         geom_conn.execute(
             "select ogc.feature_create(%s, %s, %s)",
-            (_DS, "line", orjson.dumps(feature).decode()),
+            (_DS, "line", json.dumps(feature)),
         )
     assert exc.value.sqlstate == "P0001"
 

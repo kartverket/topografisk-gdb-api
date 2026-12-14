@@ -231,14 +231,18 @@ class CollectionDef(BaseModel):
 
     @model_validator(mode="after")
     def _validate_collection(self):
-        names = [field.name for field in self.fields]
+        names = [
+            *(field.name for field in self.fields),
+            *(rel.property for rel in self.relationships),
+        ]
         validate_unique_names(
-            [*names, *(rel.property for rel in self.relationships)],
-            where=f"collection {self.name!r} fields and relationships",
+            names, where=f"collection {self.name!r} fields and relationships"
         )
         for name in names:
             if name.casefold() in {"id", "geometry"}:
-                raise ValueError(f"field {name!r} is reserved for a generated column")
+                raise ValueError(
+                    f"property {name!r} is reserved for a generated column"
+                )
         invalid_tokens = {
             v
             for v in self.server_managed.values()

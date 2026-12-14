@@ -5,10 +5,10 @@ Should be gathered with other tests in the future
 
 from __future__ import annotations
 
+import json
 from http import HTTPStatus
 from uuid import uuid4
 
-import orjson
 import psycopg
 import pytest
 from conftest import _schema_conn
@@ -50,7 +50,7 @@ def test_upsert_without_outward_identifier_sub_key_is_rejected(oi_client, conn):
     with pytest.raises(psycopg.Error) as exc, conn.cursor() as cur:
         cur.execute(
             "select ogc.feature_upsert(%s, %s, %s)",
-            ("EksempelDatasett", "with_oi", orjson.dumps(_feature()).decode()),
+            ("EksempelDatasett", "with_oi", json.dumps(_feature())),
         )
     assert exc.value.sqlstate == "P0001"
 
@@ -64,7 +64,7 @@ def test_upsert_enforces_declared_string_length(oi_client, conn):
     ):
         cur.execute(
             "select ogc.feature_upsert(%s, %s, %s)",
-            ("EksempelDatasett", "with_oi", orjson.dumps(feature).decode()),
+            ("EksempelDatasett", "with_oi", json.dumps(feature)),
         )
     assert exc.value.sqlstate == "P0001"
 
@@ -85,7 +85,7 @@ def test_feature_upserted_by_outward_identifier_is_reachable_by_it(oi_client, co
             (
                 "EksempelDatasett",
                 "with_oi",
-                orjson.dumps(_feature(_BANE_UUID)).decode(),
+                json.dumps(_feature(_BANE_UUID)),
             ),
         )
     r = oi_client.get(f"{_API}/collections/with_oi/items/{_BANE_UUID}?f=json")
