@@ -10,6 +10,7 @@ import json
 import uuid
 from http import HTTPStatus
 
+import psycopg
 import pyproj
 import pytest
 from conftest import _schema_conn
@@ -483,6 +484,38 @@ def test_client_uuid_lokalid_becomes_row_id_and_versjonid_is_server_managed(
     ident = got["properties"]["identifikasjon"]
     assert ident["lokalid"] == lok  # projected from row id
     assert ident["versjonid"] != "client-supplied-version"  # server timestamp
+
+
+@pytest.mark.usefixtures("ident_client")
+def test_logical_schema_gives_outward_identifier_the_id_role(db):
+    with psycopg.connect(db, autocommit=True) as conn:
+        schema = conn.execute("select ogc.schema('test_ident', 'line')").fetchone()[0]
+    assert schema == {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+            "geometry": {
+                "format": "geometry-linestring",
+                "x-ogc-role": "primary-geometry",
+            },
+            "identifikasjon": {
+                "type": "object",
+                "properties": {
+                    "lokalid": {"type": "string", "format": "uuid", "x-ogc-role": "id"},
+                    "navnerom": {"type": "string"},
+                    "versjonid": {"type": "string", "readOnly": True},
+                },
+                "additionalProperties": False,
+                "required": ["navnerom"],
+            },
+            "oppdateringsdato": {
+                "type": "string",
+                "format": "date-time",
+                "readOnly": True,
+            },
+        },
+        "required": ["geometry", "identifikasjon"],
+    }
 
 
 def test_outward_identifier_injects_lokalid_and_versjonid_when_absent(ident_client):

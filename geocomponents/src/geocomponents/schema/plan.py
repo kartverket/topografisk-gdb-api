@@ -193,6 +193,14 @@ class TablePlan:
         """Columns surfaced as GeoJSON ``properties`` (everything but the id)."""
         return tuple(c for c in self.columns if not c.primary_key)
 
+    @property
+    def writable_columns(self) -> list[ColumnPlan]:
+        return [
+            c
+            for c in self.property_columns
+            if not c.auto_increment and not c.server_write_expr
+        ]
+
 
 @dataclass(frozen=True)
 class CollectionPlan:
@@ -214,6 +222,10 @@ class CollectionPlan:
     @property
     def geometry_field(self) -> str:
         return self.table.geometry.name
+
+    @property
+    def geometry_writable(self) -> bool:
+        return self.derived is None
 
 
 @dataclass(frozen=True)
