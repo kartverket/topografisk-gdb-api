@@ -11,11 +11,12 @@ apply to any dataset. A couple of *fixed* golden assertions pin the examples.
 
 from __future__ import annotations
 
+import json
 from uuid import uuid4
 
-import orjson
 import psycopg
 import pytest
+from conftest import _schema_conn
 from fixtures.collection_cases import (
     COLLECTION_CASES,
     SIMPLE_CASES,
@@ -23,6 +24,10 @@ from fixtures.collection_cases import (
     CollectionCase,
 )
 from fixtures.features import _GEOM, _OMIT_GEOMETRY, _field_value, _sample_feature
+
+from geocomponents.descriptions.loader import resolve_dataset
+from geocomponents.descriptions.models import DatasetDef
+from geocomponents.schema.build import build_schema_plan
 
 
 # -- thin wrappers over the contract surface --------------------------------
@@ -39,10 +44,48 @@ def _item(cur, ds, coll, fid):
     return cur.fetchone()[0]
 
 
+def test_logical_schema_of_simple_collection(db, simple_description):
+    simple_description["codelists"] = [
+        {"name": "status", "values": [{"code": "active"}, {"code": "retired"}]}
+    ]
+    simple_description["collections"][0]["fields"].append(
+        {"name": "status", "codelist": "status"}
+    )
+    dataset = resolve_dataset(DatasetDef.model_validate(simple_description))
+    with _schema_conn(db, build_schema_plan(dataset)) as conn:
+        schema = conn.execute(
+            "select ogc.schema(%s, 'with_oi')",
+            (dataset.name,),
+        ).fetchone()[0]
+    assert schema == {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+            "geometry": {
+                "format": "geometry-linestring",
+                "x-ogc-role": "primary-geometry",
+            },
+            "label": {"type": "string", "maxLength": 4},
+            "identification": {
+                "type": "object",
+                "properties": {
+                    "testoi": {"type": "string", "format": "uuid", "x-ogc-role": "id"}
+                },
+                "additionalProperties": False,
+            },
+            "status": {
+                "type": "string",
+                "enum": ["active", "retired"],
+            },
+        },
+        "required": ["geometry", "identification"],
+    }
+
+
 def _create(cur, ds, coll, feature):
     cur.execute(
         "select ogc.feature_create(%s,%s,%s)",
-        (ds, coll, orjson.dumps(feature).decode()),
+        (ds, coll, json.dumps(feature)),
     )
     return cur.fetchone()[0]
 
@@ -50,7 +93,7 @@ def _create(cur, ds, coll, feature):
 def _replace(cur, ds, coll, fid, feature):
     cur.execute(
         "select ogc.feature_replace(%s,%s,%s,%s)",
-        (ds, coll, fid, orjson.dumps(feature).decode()),
+        (ds, coll, fid, json.dumps(feature)),
     )
     return cur.fetchone()[0]
 
@@ -58,7 +101,7 @@ def _replace(cur, ds, coll, fid, feature):
 def _update(cur, ds, coll, fid, feature):
     cur.execute(
         "select ogc.feature_update(%s,%s,%s,%s)",
-        (ds, coll, fid, orjson.dumps(feature).decode()),
+        (ds, coll, fid, json.dumps(feature)),
     )
     return cur.fetchone()[0]
 
@@ -71,7 +114,7 @@ def _delete(cur, ds, coll, fid):
 def _upsert(cur, ds, coll, feature):
     cur.execute(
         "select ogc.feature_upsert(%s,%s,%s)",
-        (ds, coll, orjson.dumps(feature).decode()),
+        (ds, coll, json.dumps(feature)),
     )
     return cur.fetchone()[0]
 
@@ -169,9 +212,9 @@ def test_simple_collections_support_full_crud_roundtrip(case: CollectionCase, co
                     case.dataset,
                     coll.name,
                     fid,
-                    orjson.dumps(
+                    json.dumps(
                         {"properties": {changed.name: _field_value(changed, 1)}}
-                    ).decode(),
+                    ),
                 ),
             )
             props = _item(cur, case.dataset, coll.name, fid)["properties"]

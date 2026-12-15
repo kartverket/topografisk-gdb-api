@@ -2342,7 +2342,8 @@ def test_no_link_properties_collection_generates_unchanged_sql():
 
     raw = {
         "name": "x",
-        "collections": [{"name": "c", "geometry": {"type": "Point", "srid": 4326}}],
+        "srid": 4326,
+        "collections": [{"name": "c", "geometry": {"type": "Point"}}],
     }
     plan = build_schema_plan(resolve_dataset(DatasetDef.model_validate(raw)))
     coll = plan.collections[0]
@@ -2583,11 +2584,14 @@ def test_property_with_no_links_is_absent_on_read(topology_conn):
     assert "boundedByOuter" not in got
 
 
-def test_derived_insert_without_geometry_is_rejected(topology_conn):
+def test_derived_insert_without_geometry_is_accepted(topology_conn):
     report = _txn(topology_conn, _insert_without_geometry("surface2", {}))
 
-    _assert_rejected(report)
-    assert report["items"][0]["sqlstate"] == "P0001"
+    assert report["committed"] is True
+    assert (
+        _stored_geometry_meta(topology_conn, "surface2", report["items"][0]["id"])[0]
+        is None
+    )
 
 
 def test_derived_insert_with_geometry_is_rejected(topology_conn):
@@ -3692,11 +3696,12 @@ def test_upsert_rejects_declared_link_property(db):
     """
     raw = {
         "name": "upsert_link_test",
+        "srid": 4326,
         "collections": [
-            {"name": "anchor", "geometry": {"type": "Point", "srid": 4326}},
+            {"name": "anchor", "geometry": {"type": "Point"}},
             {
                 "name": "doc",
-                "geometry": {"type": "Point", "srid": 4326},
+                "geometry": {"type": "Point"},
                 "outward_identifier": "ext_id",
                 "fields": [{"name": "ext_id", "type": "string"}],
                 "relationships": [{"property": "linkedTo", "target": "anchor"}],

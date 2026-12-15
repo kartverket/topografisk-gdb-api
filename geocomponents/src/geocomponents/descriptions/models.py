@@ -22,7 +22,11 @@ from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
 
-from geocomponents.descriptions.naming import LegalName, validate_unique_names
+from geocomponents.descriptions.naming import (
+    LegalDotName,
+    LegalName,
+    validate_unique_names,
+)
 
 # --------------------------------------------------------------------------
 # Builtin scalar types -> PostgreSQL column types.
@@ -177,7 +181,6 @@ class GeometryDef(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     type: GeometryType = "Point"
-    srid: int = 4326
     has_z: bool = False
     required: bool = True
     derived: DerivedDef | None = None
@@ -232,14 +235,18 @@ class CollectionDef(BaseModel):
 
     @model_validator(mode="after")
     def _validate_collection(self):
-        names = [field.name for field in self.fields]
+        names = [
+            *(field.name for field in self.fields),
+            *(rel.property for rel in self.relationships),
+        ]
         validate_unique_names(
-            [*names, *(rel.property for rel in self.relationships)],
-            where=f"collection {self.name!r} fields and relationships",
+            names, where=f"collection {self.name!r} fields and relationships"
         )
         for name in names:
             if name.casefold() in {"id", "geometry"}:
-                raise ValueError(f"field {name!r} is reserved for a generated column")
+                raise ValueError(
+                    f"property {name!r} is reserved for a generated column"
+                )
         invalid_tokens = {
             v
             for v in self.server_managed.values()
@@ -257,6 +264,7 @@ class DatasetDef(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     name: LegalName
+    srid: int
     title: str | None = None
     description: str | None = None
     processes: list[str] = Field(default_factory=list)
@@ -278,27 +286,95 @@ class DatasetDef(BaseModel):
         return self
 
 
+# --------------------------------------------------------------------------
+# Domain document definitions
+# --------------------------------------------------------------------------
+
+
 class DomainGeneralDef(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     srid: int
     has_z: bool
-    outward_identifier: str | None = None
-    server_managed: dict[str, str] | None = None
+    outward_identifier: LegalDotName | None = None
+    server_managed: dict[LegalDotName, str] | None = None
+
+    @model_validator(mode="after")
+    def _validate_server_managed(self):
+        validate_unique_names(
+            (key for key in self.server_managed),
+            where="domain general server_managed",
+        )
+        return self
 
 
 class DomainCollectionDef(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    outward_identifier: str | None = None
-    server_managed: dict[str, str] | None = None
+    outward_identifier: LegalDotName | None = None
+    server_managed: dict[LegalDotName, str] | None = None
+
+    @model_validator(mode="after")
+    def _validate_server_managed(self):
+        validate_unique_names(
+            (key for key in self.server_managed),
+            where="domain collection server_managed",
+        )
+        return self
 
 
 class DomainDef(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     general: DomainGeneralDef
-    collections: dict[str, DomainCollectionDef] | None = None
+    collections: dict[LegalName, DomainCollectionDef] | None = None
+
+    @model_validator(mode="after")
+    def _validate_conflicts(self):
+        if self.collections:
+            validate_unique_names(
+                (name for name in self.collections),
+                where="domain collections",
+            )
+
+        if self.general.outward_identifier and self.collections:
+            for name, coll in self.collections.items():
+                if coll.outward_identifier:
+                    raise ValueError(
+                        f"Conflict: domain general outward_identifier is set, "
+                        f"but collection {name!r} also has an outward_identifier."
+                    )
+
+        if self.general.server_managed and self.collections:
+            validate_unique_names(
+                [
+                    *(key for key in self.general.server_managed),
+                    *(
+                        key
+                        for coll in self.collections.values()
+                        if coll.server_managed
+                        for key in coll.server_managed
+                    ),
+                ],
+                where="server_managed in general and collections",
+            )
+        return self
+
+
+# --------------------------------------------------------------------------
+# Parsed UML
+# --------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class ParsedUML:
+    """Source-independent collection and code-list descriptions, before domain settings."""
+
+    name: str
+    collections: list[dict]
+    codelists: list[dict]
+    title: str
+    description: str
 
 
 # --------------------------------------------------------------------------
@@ -350,7 +426,6 @@ class ResolvedCollection:
     description: str
     feature_model: str
     geometry_type: str
-    srid: int
     fields: tuple[ResolvedField, ...]
     relationships: tuple[ResolvedRelationship, ...]
     derived: ResolvedDerivedDef | None = None
@@ -387,5 +462,6 @@ class ResolvedDataset:
     name: str
     title: str
     description: str
+    srid: int
     processes: tuple[str, ...] = field(default_factory=tuple)
     collections: tuple[ResolvedCollection, ...] = field(default_factory=tuple)

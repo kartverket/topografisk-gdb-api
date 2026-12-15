@@ -21,7 +21,8 @@ provider; the gateway never imports pygeoapi.
 
 from __future__ import annotations
 
-import orjson
+import json
+
 import pygeoapi.api as core_api
 import pygeoapi.api.itemtypes as itemtypes_api
 import pygeoapi.api.processes as processes_api
@@ -49,10 +50,10 @@ CRS84 = "http://www.opengis.net/def/crs/OGC/1.3/CRS84"
 WGS84_SRID = 4326
 
 
-def _storage_crs_uri(coll: ResolvedCollection) -> str | None:
-    if coll.srid == WGS84_SRID:
+def _storage_crs_uri(srid: int) -> str | None:
+    if srid == WGS84_SRID:
         return None
-    return f"http://www.opengis.net/def/crs/EPSG/0/{coll.srid}"
+    return f"http://www.opengis.net/def/crs/EPSG/0/{srid}"
 
 
 # pygeoapi's HTML rendering memoizes the *translated config* in the module-global
@@ -110,8 +111,10 @@ def _provider_fields(coll: ResolvedCollection) -> dict:
     return {f.name: _field_schema(f) for f in coll.fields}
 
 
-def _collection_resource(dataset: str, coll: ResolvedCollection, dsn: str) -> dict:
-    storage_crs = _storage_crs_uri(coll)
+def _collection_resource(
+    dataset: ResolvedDataset, coll: ResolvedCollection, dsn: str
+) -> dict:
+    storage_crs = _storage_crs_uri(dataset.srid)
     return {
         "type": "collection",
         "title": coll.title,
@@ -130,12 +133,12 @@ def _collection_resource(dataset: str, coll: ResolvedCollection, dsn: str) -> di
                 # Writes only for simple-feature collections (topology = reads only).
                 "editable": coll.supports_crud,
                 # OGC identifiers carried to the provider (no physical names):
-                "dataset": dataset,
+                "dataset": dataset.name,
                 "collection": coll.name,
                 "fields": _provider_fields(coll),
                 # Geometry type/srid so the provider can describe its own schema.
                 "geometry_type": coll.geometry_type,
-                "srid": coll.srid,
+                "srid": dataset.srid,
                 "upsert_field": coll.upsert_field,
                 **(
                     {
@@ -162,7 +165,7 @@ def _process_resource(dataset: ResolvedDataset, process_id: str, dsn: str) -> di
     }
     if process_id == "upsert-batch":
         provider_defs = {
-            coll.name: _collection_resource(dataset.name, coll, dsn)["providers"][0]
+            coll.name: _collection_resource(dataset, coll, dsn)["providers"][0]
             for coll in dataset.collections
             if coll.supports_upsert
         }
@@ -172,7 +175,7 @@ def _process_resource(dataset: ResolvedDataset, process_id: str, dsn: str) -> di
 
 def build_config(dataset: ResolvedDataset, public_url: str, dsn: str) -> dict:
     resources: dict[str, dict] = {
-        coll.name: _collection_resource(dataset.name, coll, dsn)
+        coll.name: _collection_resource(dataset, coll, dsn)
         for coll in dataset.collections
     }
     # OGC API - Processes: only the processes this dataset declares.
@@ -385,7 +388,11 @@ async def _describe_collections(api_: API, request: Request, cid) -> Response:
     else:
         headers, status, content = core_api.describe_collections(api_, api_request, cid)
         if "json" in headers.get("Content-Type", "").lower():
-            content = orjson.dumps(_strip_queryables_links(orjson.loads(content)))
+            content = json.dumps(
+                _strip_queryables_links(json.loads(content)),
+                ensure_ascii=False,
+                allow_nan=False,
+            ).encode("utf-8")
             headers.pop("Content-Length", None)
         content = apply_gzip(headers, content)
     return Response(content, status_code=status, headers=headers)
@@ -428,7 +435,7 @@ def _strip_queryables_links(obj):
     return obj
 
 
-def _build_starlette_app(api_: API) -> Starlette:
+def _build_starlette_app(api_: API) -> Starlette:  # noqa: C901, refactoring starlette initialization was out of scope when rule was added
     def _resource(cid):
         return api_.config["resources"].get(cid)
 

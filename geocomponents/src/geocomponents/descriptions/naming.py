@@ -25,6 +25,16 @@ def validate_name(name: str) -> str:
 LegalName = Annotated[str, AfterValidator(validate_name)]
 
 
+def validate_dot_name(name: str) -> str:
+    parts = name.split(".")
+    for part in parts:
+        validate_name(part)
+    return name
+
+
+LegalDotName = Annotated[str, AfterValidator(validate_dot_name)]
+
+
 def validate_unique_names(names: Iterable[str], *, where: str) -> None:
     seen: dict[str, str] = {}
     for name in names:
