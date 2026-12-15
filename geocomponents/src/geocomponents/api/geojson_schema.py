@@ -1,5 +1,7 @@
 """Derive a GeoJSON Feature schema from a collection's logical schema."""
 
+from copy import deepcopy
+
 
 def _example_geometry(geometry_type: str) -> dict:
     """A small valid example geometry for Swagger docs."""
@@ -79,7 +81,8 @@ def _feature_properties(logical_schema: dict) -> dict:
 
 def geojson_feature_schema(logical_schema: dict) -> dict:
     geometry_name, geometry_type = primary_geometry(logical_schema)
-    field_defs = _feature_properties(logical_schema)
+    # Copied so the served logical and GeoJSON schemas share no mutable specs.
+    field_defs = deepcopy(_feature_properties(logical_schema))
     required = logical_schema.get("required", [])
     geometry = _geometry_schema(geometry_type)
     feature_id = dict(_id_property(logical_schema["properties"]))

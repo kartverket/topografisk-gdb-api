@@ -87,7 +87,8 @@ class DbFunctionProvider(BaseProvider):
         self.upsert_field = provider_def.get("upsert_field")
         # numberMatched is optional (a full count); default on, configurable.
         self.with_matched = provider_def.get("with_matched", True)
-        self._field_defs = provider_def["fields"]
+        # pygeoapi's `fields` stays empty, so it advertises no property filters,
+        # which the DB dispatch does not support.
         self._geojson_schema = provider_def["geojson_schema"]
 
     # -- connection -------------------------------------------------------
@@ -98,9 +99,6 @@ class DbFunctionProvider(BaseProvider):
             raise ProviderQueryError(f"DB connection failed: {err}") from err
 
     # -- metadata ---------------------------------------------------------
-    def get_fields(self) -> dict:
-        return self._field_defs
-
     def get_schema(self, schema_type: SchemaType = SchemaType.item) -> tuple[str, dict]:
         """The GeoJSON Feature schema used by OpenAPI and /schema-geojson."""
         return ("application/geo+json", self._geojson_schema)

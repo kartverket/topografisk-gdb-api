@@ -94,6 +94,9 @@ def _collection_resource(
         "extents": {
             "spatial": {"bbox": [-180, -90, 180, 90], "crs": CRS84},
         },
+        # Served at /schema and /schema-geojson.
+        "logical_schema": schema,
+        "geojson_schema": geojson_schema,
         "providers": [
             {
                 "type": "feature",
@@ -107,8 +110,6 @@ def _collection_resource(
                 "dataset": dataset.name,
                 "collection": coll.name,
                 "upsert_field": coll.upsert_field,
-                "fields": geojson_schema["properties"]["properties"]["properties"],
-                "logical_schema": schema,
                 "geojson_schema": geojson_schema,
                 **(
                     {
@@ -308,10 +309,26 @@ def _unsupported_media_type() -> Response:
     )
 
 
-def _tailor_oas(oas: dict, dataset: ResolvedDataset) -> dict:
-    """Trim the generated OpenAPI to what this service actually serves.
+def _schema_operation(coll: ResolvedCollection, summary: str) -> dict:
+    return {
+        "get": {
+            "summary": summary,
+            "tags": [coll.name],
+            "responses": {
+                "200": {
+                    "description": summary,
+                    "content": {
+                        "application/schema+json": {"schema": {"type": "object"}}
+                    },
+                },
+                "404": {"description": "Collection not found"},
+            },
+        }
+    }
 
-    Two mismatches to fix:
+
+def _tailor_oas(oas: dict, dataset: ResolvedDataset) -> dict:
+    """Align the generated OpenAPI with what this service actually serves.
 
     * pygeoapi advertises async job management (``/jobs``) whenever a process
       exists, but we execute processes synchronously with no job store, so those
@@ -321,6 +338,8 @@ def _tailor_oas(oas: dict, dataset: ResolvedDataset) -> dict:
       into the **Part 4** create POST on ``/items``. We only implement create, so
       the docs showed a CQL2 filter as the create example. Keep the create half
       (``application/geo+json`` body + ``201``) and drop the query half.
+    * pygeoapi documents ``/schema`` only for providers with fields, and knows
+      nothing of ``/schema-geojson``. Add both.
     """
     paths = oas.get("paths", {})
     for path in ("/jobs", "/jobs/{jobId}", "/jobs/{jobId}/results"):
@@ -336,6 +355,14 @@ def _tailor_oas(oas: dict, dataset: ResolvedDataset) -> dict:
         post.get("requestBody", {}).get("content", {}).pop("application/json", None)
         # 200 is the query result; a create yields 201.
         post.get("responses", {}).pop("200", None)
+    for coll in dataset.collections:
+        collection_path = f"/collections/{coll.name}"
+        paths[f"{collection_path}/schema"] = _schema_operation(
+            coll, f"Get {coll.title} logical schema"
+        )
+        paths[f"{collection_path}/schema-geojson"] = _schema_operation(
+            coll, f"Get {coll.title} GeoJSON Feature schema"
+        )
     for coll in dataset.collections:
         if not coll.supports_upsert:
             continue
@@ -398,7 +425,7 @@ async def _describe_collections(api_: API, request: Request, cid) -> Response:
 
 
 def _collection_schema_endpoint(api_: API, schema_key: str):
-    """Serve the cached provider schema stored under ``schema_key``."""
+    """Serve the cached collection schema stored under ``schema_key``."""
 
     async def endpoint(request: Request) -> Response:
         cid = request.path_params["collection_id"]
@@ -408,9 +435,7 @@ def _collection_schema_endpoint(api_: API, schema_key: str):
                 {"code": "NotFound", "description": f"collection {cid} not found"},
                 status_code=404,
             )
-        return JSONResponse(
-            res["providers"][0][schema_key], media_type="application/schema+json"
-        )
+        return JSONResponse(res[schema_key], media_type="application/schema+json")
 
     return endpoint
 

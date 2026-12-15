@@ -75,7 +75,6 @@ def test_query_transforms_projected_storage_crs_to_default_crs84(monkeypatch):
             "http://www.opengis.net/def/crs/EPSG/0/5972",
         ],
         "always_xy": True,
-        "fields": {},
         "geojson_schema": {},
     }
     provider = DbFunctionProvider(provider_def)

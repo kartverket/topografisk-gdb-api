@@ -27,11 +27,13 @@ from fixtures.collection_cases import (
     TOPOLOGY_CASES,
     CollectionCase,
 )
+from fixtures.features import _sample_feature
 from fixtures.schema_examples import (
     expected_geojson_schema,
     expected_logical_schema,
     schema_example_description,
 )
+from jsonschema import Draft202012Validator
 from starlette.testclient import TestClient
 
 from geocomponents.api.pygeoapi_provider import PygeoapiProvider
@@ -248,6 +250,21 @@ def test_openapi_post_items_documents_only_a_geojson_create(client):
     assert example["coordinates"]  # non-empty
 
 
+@pytest.mark.parametrize(
+    "dataset",
+    DATASETS,
+    ids=[dataset.name.replace("_", "-") for dataset in DATASETS],
+)
+def test_openapi_documents_both_schema_endpoints(client, dataset):
+    paths = client.get(f"{_api(dataset.name)}/openapi?f=json").json()["paths"]
+    for coll in dataset.collections:
+        for suffix in ("schema", "schema-geojson"):
+            content = paths[f"/collections/{coll.name}/{suffix}"]["get"]["responses"][
+                "200"
+            ]["content"]
+            assert list(content) == ["application/schema+json"]
+
+
 def test_openapi_advertises_upsert_only_for_configured_collections(client):
     fkb_bane_oas = client.get(f"{_api('fkb_bane')}/openapi?f=json").json()
     assert "/collections/jernbaneplattformkant/items:upsert" in fkb_bane_oas["paths"]
@@ -303,6 +320,26 @@ def test_collections_link_to_logical_schema_without_unsupported_formats(
         for ln in links
     )
     assert "items" in rels
+
+
+@pytest.mark.parametrize("case", SIMPLE_CASES, ids=[case.id for case in SIMPLE_CASES])
+def test_feature_response_validates_against_its_geojson_schema(
+    client, case: CollectionCase
+):
+    # Only required properties are sent, so optional ones are unset in the reply.
+    collection_path = f"{_api(case.dataset)}/collections/{case.collection.name}"
+    created = client.post(
+        f"{collection_path}/items",
+        content=json.dumps(_sample_feature(case.collection)),
+        headers={"content-type": "application/geo+json"},
+    )
+    assert created.status_code == HTTPStatus.CREATED, created.text
+    try:
+        feature = client.get(f"{created.headers['Location']}?f=json").json()
+        schema = client.get(f"{collection_path}/schema-geojson").json()
+        Draft202012Validator(schema).validate(feature)
+    finally:
+        client.delete(created.headers["Location"])
 
 
 def test_geojson_feature_response_links_to_its_schema(client):
