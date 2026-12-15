@@ -203,7 +203,6 @@ The important runtime contract is unchanged: the HTTP layer does not talk to phy
 | `GET .../items/{id}` | `ogc.feature_item` |
 | `POST .../items` | `ogc.feature_create` |
 | `PUT` / `PATCH` / `DELETE` | `ogc.feature_replace` / `ogc.feature_update` / `ogc.feature_delete` |
-| `POST .../items:upsert` | `ogc.feature_upsert` |
 | Atomic multi-feature write | `ogc.transaction` |
 
 Current dataset descriptions in the repo:

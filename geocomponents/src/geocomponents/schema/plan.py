@@ -20,7 +20,6 @@ from geocomponents.descriptions.models import BoundsValue, DerivedAreas, Derived
 READ_OPS = ("items", "item")
 WRITE_OPS = ("create", "replace", "update", "delete")
 OPERATIONS = READ_OPS + WRITE_OPS
-UPSERT_OP = "upsert"
 
 # The API only ever calls this fixed dispatch layer, with OGC identifiers
 # (dataset, collection) as *arguments* — never a physical table or per-collection
@@ -209,8 +208,6 @@ class CollectionPlan:
     table: TablePlan
     functions: dict[str, str]  # operation -> internal function name (private)
     bounds: BoundsValue | None = None
-    upsert_field: str | None = None
-    upsert_path: str | None = None
     roles: tuple[CollectionRolePlan, ...] = ()
     derived: DerivedPlan | None = None
     footprint_owner_roles: tuple[FootprintOwnerRolePlan, ...] = ()

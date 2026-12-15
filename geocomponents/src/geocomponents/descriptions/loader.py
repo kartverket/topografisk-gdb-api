@@ -47,8 +47,6 @@ class PreparedCollection:
     collection: CollectionDef
     where: str
     fields: tuple[ResolvedField, ...]
-    upsert_field: str | None
-    upsert_path: str | None
 
 
 def _read_yaml(path: Path) -> dict:
@@ -163,38 +161,6 @@ def _resolve_dot_path(
         # Guards against callers passing an empty dot_path.
         raise DescriptionError(f"{where}: {kind} path cannot be empty")
     return found
-
-
-def _upsert_alias_paths(
-    fields: tuple[ResolvedField, ...],
-    *,
-    outward_identifier_path: str | None,
-) -> dict[str, str]:
-    alias_paths: dict[str, str] = {field.name: field.name for field in fields}
-    for field in fields:
-        for sub_field in field.sub_fields:
-            alias_paths.setdefault(
-                f"{field.name}_{sub_field.name}", f"{field.name}.{sub_field.name}"
-            )
-    if outward_identifier_path:
-        alias_paths.setdefault(outward_identifier_path, outward_identifier_path)
-        alias_paths.setdefault(
-            outward_identifier_path.rsplit(".", 1)[-1], outward_identifier_path
-        )
-    return alias_paths
-
-
-def _resolved_upsert_field(
-    coll: CollectionDef,
-    resolved_fields: tuple[ResolvedField, ...],
-) -> str | None:
-    if coll.outward_identifier:
-        return coll.outward_identifier
-
-    if any(field.name == "lokalid" for field in resolved_fields):
-        return "lokalid"
-
-    return None
 
 
 def _resolve_relationships(
@@ -337,43 +303,12 @@ def _prepare_collections(dataset: DatasetDef):
                 kind="server_managed",
             )
 
-        resolved_upsert_field = _resolved_upsert_field(coll, resolved_tuple)
-        upsert_alias_paths = _upsert_alias_paths(
-            resolved_tuple,
-            outward_identifier_path=coll.outward_identifier,
-        )
-        if (
-            resolved_upsert_field is not None
-            and resolved_upsert_field not in upsert_alias_paths
-        ):
-            raise DescriptionError(
-                f"{where}: resolved upsert field references unknown field "
-                f"'{resolved_upsert_field}'"
-            )
-        auto_increment_fields = {fld.name for fld in coll.fields if fld.auto_increment}
-        if (
-            resolved_upsert_field is not None
-            and upsert_alias_paths[resolved_upsert_field] in auto_increment_fields
-        ):
-            raise DescriptionError(
-                f"{where}: resolved upsert field cannot use auto-increment field "
-                f"'{resolved_upsert_field}'"
-            )
-
-        upsert_path = (
-            upsert_alias_paths[resolved_upsert_field]
-            if resolved_upsert_field is not None
-            else None
-        )
-
         resolved_fields_by_collection[coll.name] = resolved_tuple
         prepared_collections.append(
             PreparedCollection(
                 collection=coll,
                 where=where,
                 fields=resolved_tuple,
-                upsert_field=resolved_upsert_field,
-                upsert_path=upsert_path,
             )
         )
 
@@ -431,8 +366,6 @@ def resolve_dataset(dataset: DatasetDef) -> ResolvedDataset:
                 fields=prepared.fields,
                 relationships=resolved_rels,
                 derived=resolved_derived,
-                upsert_field=prepared.upsert_field,
-                upsert_path=prepared.upsert_path,
                 outward_identifier_path=prepared.collection.outward_identifier,
                 server_managed_paths=dict(prepared.collection.server_managed),
             )

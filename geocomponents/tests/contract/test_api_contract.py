@@ -265,13 +265,6 @@ def test_openapi_documents_both_schema_endpoints(client, dataset):
             assert list(content) == ["application/schema+json"]
 
 
-def test_openapi_advertises_upsert_only_for_configured_collections(client):
-    fkb_bane_oas = client.get(f"{_api('fkb_bane')}/openapi?f=json").json()
-    assert "/collections/jernbaneplattformkant/items:upsert" in fkb_bane_oas["paths"]
-    cadastre_oas = client.get(f"{_api('cadastre')}/openapi?f=json").json()
-    assert not any(path.endswith("items:upsert") for path in cadastre_oas["paths"])
-
-
 @pytest.mark.parametrize(
     "case", COLLECTION_CASES, ids=[case.id for case in COLLECTION_CASES]
 )
@@ -502,52 +495,6 @@ def test_golden_bbox_filter(client):
         client.delete(f"{api}/collections/parcels/items/{fid}")
 
 
-@pytest.mark.parametrize("dataset_name", ["fkb_bane"])
-def test_bane_upsert_is_idempotent_by_business_key(client, dataset_name):
-    url = f"{_api(dataset_name)}/collections/jernbaneplattformkant/items:upsert"
-    lok = str(uuid.UUID(int=0xFACE))
-    feature = {
-        "type": "Feature",
-        "geometry": {
-            "type": "MultiLineString",
-            "coordinates": [[[100000, 7000000], [100010, 7000010]]],
-        },
-        "properties": {
-            "identifikasjon": {
-                "lokalid": lok,
-                "navnerom": "test",
-            },
-            "oppdateringsdato": "2026-08-05T12:00:00Z",
-            "datafangstdato": "2026-08-05T12:00:00Z",
-            "kvalitet": {"datafangstmetode": "fot"},
-            "medium": "T",
-            "informasjon": "first",
-        },
-    }
-    first = client.post(
-        url,
-        content=json.dumps(feature),
-        headers={"content-type": "application/geo+json"},
-    )
-    assert first.status_code == HTTPStatus.OK
-
-    feature["properties"]["informasjon"] = "replaced"
-    second = client.post(
-        url,
-        content=json.dumps(feature),
-        headers={"content-type": "application/geo+json"},
-    )
-    assert second.status_code == HTTPStatus.OK
-    assert second.json()["id"] == first.json()["id"]
-
-    item = client.get(
-        f"{_api(dataset_name)}/collections/jernbaneplattformkant/items/"
-        f"{first.json()['id']}?f=json"
-    ).json()
-    assert item["properties"]["informasjon"] == "replaced"
-    assert item["properties"]["identifikasjon"]["lokalid"] == first.json()["id"]
-
-
 def test_golden_conformance_includes_part4_even_though_dataset_has_topology(client):
     # cadastre mixes simple + topology; per OGC it may still declare Part 4,
     # because the topology collection is non-editable (returns 405).
@@ -563,45 +510,6 @@ def test_golden_process_execution_echoes(client):
     )
     assert r.status_code == HTTPStatus.OK
     assert "Dataset echoes: world" in r.text
-
-
-def test_fkb_bane_batch_upsert_process_executes(client):
-    lok = str(uuid.UUID(int=0xBA7C))
-    r = client.post(
-        f"{_api('fkb_bane')}/processes/upsert-batch/execution",
-        content=json.dumps(
-            {
-                "inputs": {
-                    "collection": "jernbaneplattformkant",
-                    "features": [
-                        {
-                            "type": "Feature",
-                            "geometry": {
-                                "type": "MultiLineString",
-                                "coordinates": [[[100000, 7000000], [100010, 7000010]]],
-                            },
-                            "properties": {
-                                "identifikasjon": {
-                                    "lokalid": lok,
-                                    "navnerom": "test",
-                                },
-                                "oppdateringsdato": "2026-08-05T12:00:00Z",
-                                "datafangstdato": "2026-08-05T12:00:00Z",
-                                "kvalitet": {"datafangstmetode": "fot"},
-                                "medium": "T",
-                            },
-                        }
-                    ],
-                }
-            }
-        ),
-        headers={"content-type": "application/json"},
-    )
-    assert r.status_code == HTTPStatus.OK
-    payload = r.json()
-    assert payload["collection"] == "jernbaneplattformkant"
-    assert payload["total"] == 1
-    assert len(payload["features"]) == 1
 
 
 # ===========================================================================

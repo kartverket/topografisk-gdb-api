@@ -111,11 +111,6 @@ def _geometry_index_ddl(plan: CollectionPlan) -> str:
     )
 
 
-def _upsert_index_ddl(plan: CollectionPlan) -> str | None:
-    # The outward identifier is now the row id; the primary key already indexes it.
-    return None
-
-
 def _collection_capability_table_ddl(plan: SchemaPlan) -> str:
     return (
         f"create table if not exists {identifier(plan.schema_name, 'collection_capability')} ("
@@ -231,8 +226,6 @@ def table_statements(plan: SchemaPlan) -> list[str]:
     for coll in plan.collections:
         stmts.append(_geometry_index_ddl(coll))
         stmts.extend(_extra_index_ddl(coll.collection_name, coll.table))
-        if upsert_index := _upsert_index_ddl(coll):
-            stmts.append(upsert_index)
     for coll in plan.collections:
         stmts.extend(_fk_ddl(coll.table))
     return stmts

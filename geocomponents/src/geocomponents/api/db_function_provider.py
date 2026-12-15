@@ -65,16 +65,6 @@ def _as_feature_dict(item) -> dict:
     return item
 
 
-def _as_feature_list(items) -> list[dict]:
-    if isinstance(items, (bytes, bytearray, str)):
-        if isinstance(items, (bytes, bytearray)):
-            items = items.decode("utf-8")
-        items = json.loads(items, parse_constant=_reject_json_constant)
-    if not isinstance(items, list):
-        raise ProviderQueryError("request body must be a JSON array of features")
-    return [_as_feature_dict(item) for item in items]
-
-
 class DbFunctionProvider(BaseProvider):
     """Forwarder onto ``ogc.feature_*``; holds no SQL of its own beyond the call."""
 
@@ -84,7 +74,6 @@ class DbFunctionProvider(BaseProvider):
         self.dataset = provider_def["dataset"]
         self.collection = provider_def["collection"]
         self.geom_field = provider_def.get("geom_field", "geometry")
-        self.upsert_field = provider_def.get("upsert_field")
         # numberMatched is optional (a full count); default on, configurable.
         self.with_matched = provider_def.get("with_matched", True)
         # pygeoapi's `fields` stays empty, so it advertises no property filters,
@@ -160,31 +149,6 @@ class DbFunctionProvider(BaseProvider):
                 (self.dataset, self.collection, _json_text(feature)),
             )
             return str(cur.fetchone()[0])
-
-    def upsert(self, item) -> str:
-        if self.upsert_field is None:
-            raise ProviderQueryError("collection has no configured upsert key")
-        feature = _as_feature_dict(item)
-        with _rethrow_pg_raise(), self._connect() as conn, conn.cursor() as cur:
-            cur.execute(
-                "select ogc.feature_upsert(%s, %s, %s)",
-                (self.dataset, self.collection, _json_text(feature)),
-            )
-            return str(cur.fetchone()[0])
-
-    def upsert_many(self, items) -> list[str]:
-        if self.upsert_field is None:
-            raise ProviderQueryError("collection has no configured upsert key")
-        features = _as_feature_list(items)
-        if not features:
-            return []
-        with _rethrow_pg_raise(), self._connect() as conn, conn.cursor() as cur:
-            cur.execute(
-                "select ogc.feature_upsert(%s, %s, feature) "
-                "from jsonb_array_elements(%s::jsonb) as payload(feature)",
-                (self.dataset, self.collection, _json_text(features)),
-            )
-            return [str(identifier) for (identifier,) in cur.fetchall()]
 
     def update(self, identifier, item) -> bool:
         # OGC PUT == full replace.

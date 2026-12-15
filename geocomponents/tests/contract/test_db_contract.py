@@ -89,14 +89,6 @@ def _delete(cur, ds, coll, fid):
     return cur.fetchone()[0]
 
 
-def _upsert(cur, ds, coll, feature):
-    cur.execute(
-        "select ogc.feature_upsert(%s,%s,%s)",
-        (ds, coll, json.dumps(feature)),
-    )
-    return cur.fetchone()[0]
-
-
 def _write_entrypoints(cur):
     cur.execute(
         """
@@ -122,8 +114,6 @@ def _call_write_entrypoint(cur, op, ds, coll, feature):
         return _replace(cur, ds, coll, fid, feature)
     if op == "update":
         return _update(cur, ds, coll, fid, feature)
-    if op == "upsert":
-        return _upsert(cur, ds, coll, feature)
     raise AssertionError(f"unhandled public write entrypoint: {op}")
 
 
