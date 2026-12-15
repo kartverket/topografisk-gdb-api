@@ -11,4 +11,3 @@ Processes listed by the dataset are exposed according to [OGC API - Processes](h
 | Registered ID | Purpose |
 | --- | --- |
 | `hello` | Example process. |
-| `import` | Import process backed by an external service. |

@@ -1,7 +1,7 @@
-.PHONY: lock install docker-up docker-down docker-delete-db-volumes docker-trivy-scan frontend-install frontend-build frontend-run frontend-lint frontend-format gcapi-lock gcapi-install gcapi-test gcapi-run gcimport-lock gcimport-install gcimport-test gcimport-run gccore-lock gccore-install gccore-test gccore-run gcjobs-lock gcjobs-install gcjobs-test gcjobs-run
+.PHONY: lock install docker-build docker-up docker-down docker-delete-db-volumes docker-trivy-scan geocomponents-test
 
 DOCKER_COMPOSE := $(shell command -v docker-compose >/dev/null 2>&1 && echo docker-compose || echo 'docker compose')
-DOCKER_SERVICES := geocomponents gcapi gcimport gccore gcjobs gcmapview
+DOCKER_SERVICES := geocomponents
 TRIVY_SERVICES := $(if $(SERVICE),$(SERVICE),$(DOCKER_SERVICES))
 DOCKER_SOCKET ?= /var/run/docker.sock
 TRIVY_IMAGE ?= aquasec/trivy:latest
@@ -9,17 +9,9 @@ TRIVY_CACHE_DIR ?= $(HOME)/.cache/trivy
 
 lock:
 	uv lock --project geocomponents
-	uv lock --project gcapi
-	uv lock --project gccore
-	uv lock --project gcjobs
-	uv lock --project gcimport
 
 install:
 	uv sync --project geocomponents
-	uv sync --project gcapi
-	uv sync --project gccore
-	uv sync --project gcjobs
-	uv sync --project gcimport
 
 docker-build:
 	cd geocomponents && $(DOCKER_COMPOSE) build
@@ -32,7 +24,6 @@ docker-down:
 
 docker-delete-db-volumes:
 	@if docker volume inspect "geocomponents_pgdata" >/dev/null 2>&1; then docker volume rm "geocomponents_pgdata"; fi
-	@if docker volume inspect "geocomponents_redisdata" >/dev/null 2>&1; then docker volume rm "geocomponents_redisdata"; fi
 
 docker-trivy-scan:
 	@command -v docker >/dev/null 2>&1 || { echo "docker is required"; exit 1; }
@@ -70,68 +61,5 @@ docker-trivy-scan:
 			"$$service:scan"; \
 	done
 
-frontend-install:
-	npm --prefix gcmapview install --ignore-scripts
-
-frontend-build:
-	npm --prefix gcmapview run build
-
-frontend-run:
-	npm --prefix gcmapview run dev
-
-frontend-lint:
-	npm --prefix gcmapview run lint
-
-frontend-format:
-	npm --prefix gcmapview run format
-
-gcapi-lock:
-	uv lock --project gcapi
-
-gcapi-install:
-	uv sync --project gcapi
-
-gcapi-test:
-	cd gcapi && uv run pytest
-
-gcapi-run:
-	uv run --project gcapi gcapi serve --port 8004
-
 geocomponents-test:
 	cd geocomponents && uv run pytest
-
-gcimport-lock:
-	uv lock --project gcimport
-
-gcimport-install:
-	uv sync --project gcimport
-
-gcimport-test:
-	cd gcimport && uv run pytest
-
-gcimport-run:
-	uv run --project gcimport uvicorn gcimport.app:app --port 8001
-
-gccore-lock:
-	uv lock --project gccore
-
-gccore-install:
-	uv sync --project gccore
-
-gccore-test:
-	cd gccore && uv run pytest
-
-gccore-run:
-	uv run --project gccore gccore serve --port 8002
-
-gcjobs-lock:
-	uv lock --project gcjobs
-
-gcjobs-install:
-	uv sync --project gcjobs
-
-gcjobs-test:
-	cd gcjobs && uv run pytest
-
-gcjobs-run:
-	uv run --project gcjobs gcjobs serve --port 8003
