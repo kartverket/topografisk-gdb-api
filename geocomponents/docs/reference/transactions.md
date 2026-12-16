@@ -18,7 +18,7 @@ The document contains following fields:
 | `transaction` | Ordered list of actions on features. If absent or `null`, it is treated as an empty list; other non-list values are rejected. |
 | `transaction[].collection` | Collection to write to. |
 | `transaction[].action` | `insert` creates a feature; `update` changes fields present in a feature; `replace` replaces a feature's content; `delete` removes a feature. |
-| `transaction[].feature` | GeoJSON feature to write for `insert`, `update`, or `replace`; not used for `delete`. |
+| `transaction[].feature` | GeoJSON feature to write for `insert`, `update`, or `replace`; not used for `delete`. Coordinates are in the dataset's storage CRS. |
 | `transaction[].id` | ID of the existing feature for `update`, `replace`, or `delete`. For `insert`, supply the UUID as `feature.id` to choose the new feature's ID. |
 
 Later items in the same document can refer to that feature by its ID or `outward_identifier`.

@@ -206,6 +206,16 @@ class RelationshipDef(BaseModel):
     description: str | None = None
 
 
+_RESERVED_PROPERTY_NAMES = frozenset(
+    {
+        "id",
+        "geometry",
+        # The generated feature functions take the coordinate SRID as ``crs``.
+        "crs",
+    }
+)
+
+
 class CollectionDef(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -237,10 +247,8 @@ class CollectionDef(BaseModel):
             names, where=f"collection {self.name!r} fields and relationships"
         )
         for name in names:
-            if name.casefold() in {"id", "geometry"}:
-                raise ValueError(
-                    f"property {name!r} is reserved for a generated column"
-                )
+            if name.casefold() in _RESERVED_PROPERTY_NAMES:
+                raise ValueError(f"property {name!r} is reserved")
         invalid_tokens = {
             v
             for v in self.server_managed.values()

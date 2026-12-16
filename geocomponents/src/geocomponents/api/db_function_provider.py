@@ -19,7 +19,7 @@ from typing import NoReturn
 
 import psycopg
 import psycopg.errors
-from pygeoapi.crs import crs_transform
+from pygeoapi.crs import CrsTransformSpec
 from pygeoapi.provider.base import (
     BaseProvider,
     ProviderInvalidDataError,
@@ -27,6 +27,8 @@ from pygeoapi.provider.base import (
     ProviderQueryError,
     SchemaType,
 )
+
+from geocomponents.api.crs import srid
 
 
 class ProviderValidationError(ProviderInvalidDataError):
@@ -65,6 +67,13 @@ def _as_feature_dict(item) -> dict:
     return item
 
 
+def _response_srid(crs_transform_spec: CrsTransformSpec | None) -> int | None:
+    """The SRID to return geometries in; None keeps the storage CRS."""
+    if crs_transform_spec is None:
+        return None
+    return srid(crs_transform_spec.target_crs_uri)
+
+
 class DbFunctionProvider(BaseProvider):
     """Forwarder onto ``ogc.feature_*``; holds no SQL of its own beyond the call."""
 
@@ -93,7 +102,8 @@ class DbFunctionProvider(BaseProvider):
         return ("application/geo+json", self._geojson_schema)
 
     # -- read -------------------------------------------------------------
-    @crs_transform
+    # The database reprojects every geometry, so pygeoapi's crs_transform
+    # (which only reprojects the GeoJSON ``geometry`` member) is not used.
     def query(  # noqa: PLR0913, PLR0917 - signature dictated by pygeoapi's BaseProvider.query
         self,
         offset=0,
@@ -116,7 +126,7 @@ class DbFunctionProvider(BaseProvider):
         eff_limit = 0 if resulttype == "hits" else limit
         with self._connect() as conn, conn.cursor() as cur:
             cur.execute(
-                "select ogc.feature_items(%s, %s, %s, %s, %s, %s)",
+                "select ogc.feature_items(%s, %s, %s, %s, %s, %s, %s)",
                 (
                     self.dataset,
                     self.collection,
@@ -124,16 +134,21 @@ class DbFunctionProvider(BaseProvider):
                     eff_limit,
                     offset,
                     self.with_matched,
+                    _response_srid(crs_transform_spec),
                 ),
             )
             return cur.fetchone()[0]
 
-    @crs_transform
-    def get(self, identifier, **kwargs) -> dict:
+    def get(self, identifier, crs_transform_spec=None, **kwargs) -> dict:
         with self._connect() as conn, conn.cursor() as cur:
             cur.execute(
-                "select ogc.feature_item(%s, %s, %s)",
-                (self.dataset, self.collection, identifier),
+                "select ogc.feature_item(%s, %s, %s, %s)",
+                (
+                    self.dataset,
+                    self.collection,
+                    identifier,
+                    _response_srid(crs_transform_spec),
+                ),
             )
             feature = cur.fetchone()[0]
         if feature is None:
@@ -141,26 +156,28 @@ class DbFunctionProvider(BaseProvider):
         return feature
 
     # -- write (OGC API Features Part 4) ----------------------------------
-    def create(self, item) -> str:
+    # ``content_crs`` is the SRID of the item's coordinates; None means storage.
+    def create(self, item, content_crs: int | None = None) -> str:
         feature = _as_feature_dict(item)
         with _rethrow_pg_raise(), self._connect() as conn, conn.cursor() as cur:
             cur.execute(
-                "select ogc.feature_create(%s, %s, %s)",
-                (self.dataset, self.collection, _json_text(feature)),
+                "select ogc.feature_create(%s, %s, %s, %s)",
+                (self.dataset, self.collection, _json_text(feature), content_crs),
             )
             return str(cur.fetchone()[0])
 
-    def update(self, identifier, item) -> bool:
+    def update(self, identifier, item, content_crs: int | None = None) -> bool:
         # OGC PUT == full replace.
         feature = _as_feature_dict(item)
         with _rethrow_pg_raise(), self._connect() as conn, conn.cursor() as cur:
             cur.execute(
-                "select ogc.feature_replace(%s, %s, %s, %s)",
+                "select ogc.feature_replace(%s, %s, %s, %s, %s)",
                 (
                     self.dataset,
                     self.collection,
                     identifier,
                     _json_text(feature),
+                    content_crs,
                 ),
             )
             ok = cur.fetchone()[0]
@@ -168,17 +185,18 @@ class DbFunctionProvider(BaseProvider):
             raise ProviderItemNotFoundError(f"item {identifier} not found")
         return True
 
-    def patch(self, identifier, item) -> bool:
+    def patch(self, identifier, item, content_crs: int | None = None) -> bool:
         # OGC PATCH == partial update: only keys present in `item` change.
         feature = _as_feature_dict(item)
         with _rethrow_pg_raise(), self._connect() as conn, conn.cursor() as cur:
             cur.execute(
-                "select ogc.feature_update(%s, %s, %s, %s)",
+                "select ogc.feature_update(%s, %s, %s, %s, %s)",
                 (
                     self.dataset,
                     self.collection,
                     identifier,
                     _json_text(feature),
+                    content_crs,
                 ),
             )
             ok = cur.fetchone()[0]

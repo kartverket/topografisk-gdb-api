@@ -5,13 +5,14 @@ For one dataset it builds:
     to :class:`DbFunctionProvider` (so data access goes through ``ogc.feature_*``),
   * a per-dataset ``API`` object (constructed directly, *not* from pygeoapi's
     env-global app), and
-  * a thin Starlette sub-app whose routes only delegate to pygeoapi's OGC
+  * a thin Starlette sub-app whose read routes delegate to pygeoapi's OGC
     functions (``core_api.*`` / ``itemtypes_api.*`` / ``processes_api.*``).
 
-All OGC behavior (GeoJSON, hypermedia links, paging envelope, conformance,
-process execution) is pygeoapi's; we add only the per-dataset routing glue,
+Read behavior (GeoJSON, hypermedia links, paging envelope, conformance,
+process execution) is pygeoapi's; we add the per-dataset routing glue,
 because pygeoapi's shipped Starlette app is a single env-driven global with no
-``create_app(config)`` factory.
+``create_app(config)`` factory. Feature writes call the provider directly,
+because pygeoapi does not pass the request's ``Content-Crs`` to providers.
 
 The provider is told the ``public_url`` it will be reachable at (for pygeoapi's
 ``server.url`` so links are correct) but knows nothing about the gateway's
@@ -31,15 +32,17 @@ import pygeoapi.api.itemtypes as itemtypes_api
 import pygeoapi.api.processes as processes_api
 import pygeoapi.l10n as _l10n
 from pygeoapi.api import API, APIRequest, apply_gzip
+from pygeoapi.crs import get_supported_crs_list
 from pygeoapi.openapi import get_oas
 from pygeoapi.plugin import load_plugin
-from pygeoapi.provider.base import ProviderItemNotFoundError
+from pygeoapi.provider.base import ProviderGenericError
 from starlette.applications import Starlette
 from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 from starlette.routing import Route
 from starlette.types import ASGIApp
 
+from geocomponents.api.crs import CRS84, content_srid, storage_crs_uri
 from geocomponents.api.geojson_schema import geojson_feature_schema, primary_geometry
 from geocomponents.config import database_dsn
 from geocomponents.descriptions.models import (
@@ -49,14 +52,6 @@ from geocomponents.descriptions.models import (
 from geocomponents.processes.registry import PROCESS_REGISTRY
 
 PROVIDER_PATH = "geocomponents.api.db_function_provider.DbFunctionProvider"
-CRS84 = "http://www.opengis.net/def/crs/OGC/1.3/CRS84"
-WGS84_SRID = 4326
-
-
-def _storage_crs_uri(srid: int) -> str | None:
-    if srid == WGS84_SRID:
-        return None
-    return f"http://www.opengis.net/def/crs/EPSG/0/{srid}"
 
 
 # pygeoapi's HTML rendering memoizes the *translated config* in the module-global
@@ -84,7 +79,7 @@ def _collection_url(public_url: str, collection: str) -> str:
 def _collection_resource(
     dataset: ResolvedDataset, coll: ResolvedCollection, dsn: str, schema: dict
 ) -> dict:
-    storage_crs = _storage_crs_uri(dataset.srid)
+    storage_crs = storage_crs_uri(dataset.srid)
     geojson_schema = geojson_feature_schema(schema)
     return {
         "type": "collection",
@@ -424,6 +419,42 @@ def _strip_unsupported_links(obj):
     return obj
 
 
+def _invalid_parameter(description: str) -> Response:
+    return JSONResponse(
+        {"code": "InvalidParameterValue", "description": description},
+        status_code=400,
+    )
+
+
+async def _write_feature(
+    request: Request, provider_def: dict, write, respond
+) -> Response:
+    """Run one feature write with the body read in its declared Content-Crs.
+
+    ``write(provider, body, content_crs)`` calls the provider and ``respond``
+    turns its result into the success response. Without a Content-Crs header
+    the body is CRS84 (OGC API Features Part 4 Req 40-42); provider errors
+    become OGC exception responses.
+    """
+    try:
+        content_crs = content_srid(
+            request.headers.get("content-crs"), get_supported_crs_list(provider_def)
+        )
+    except ValueError as err:
+        return _invalid_parameter(str(err))
+    body = await request.body()
+    if not body:
+        return _invalid_parameter("No data found")
+    try:
+        result = write(load_plugin("provider", provider_def), body, content_crs)
+    except ProviderGenericError as err:
+        return JSONResponse(
+            {"code": err.ogc_exception_code, "description": err.message},
+            status_code=err.http_status_code,
+        )
+    return respond(result)
+
+
 def _build_starlette_app(api_: API) -> Starlette:  # noqa: C901, refactoring starlette initialization was out of scope when rule was added
     def _resource(cid):
         return api_.config["resources"].get(cid)
@@ -482,13 +513,14 @@ def _build_starlette_app(api_: API) -> Starlette:  # noqa: C901, refactoring sta
             return _unsupported_media_type()
         if not _editable(cid):
             return _not_editable()
-        return await _execute(
-            api_,
-            itemtypes_api.manage_collection_item,
+        return await _write_feature(
             request,
-            "create",
-            cid,
-            skip_valid_check=True,
+            _resource(cid)["providers"][0],
+            lambda provider, body, crs: provider.create(body, content_crs=crs),
+            lambda fid: Response(
+                status_code=201,
+                headers={"Location": f"{api_.get_collections_url()}/{cid}/items/{fid}"},
+            ),
         )
 
     items_handlers = {
@@ -517,14 +549,11 @@ def _build_starlette_app(api_: API) -> Starlette:  # noqa: C901, refactoring sta
     async def _put_item(request: Request, cid, iid):
         if not _editable(cid):
             return _not_editable()
-        return await _execute(
-            api_,
-            itemtypes_api.manage_collection_item,
+        return await _write_feature(
             request,
-            "update",
-            cid,
-            iid,
-            skip_valid_check=True,
+            _resource(cid)["providers"][0],
+            lambda provider, body, crs: provider.update(iid, body, content_crs=crs),
+            lambda _: Response(status_code=204),
         )
 
     async def _delete_item(request: Request, cid, iid):
@@ -543,17 +572,12 @@ def _build_starlette_app(api_: API) -> Starlette:  # noqa: C901, refactoring sta
     async def _patch_item(request: Request, cid, iid):
         if not _editable(cid):
             return _not_editable()
-        # PATCH (partial update) isn't routed by pygeoapi's
-        # manage_collection_item, so we call the provider's patch() directly.
-        provider = load_plugin("provider", _resource(cid)["providers"][0])
-        try:
-            provider.patch(iid, await request.body())
-        except ProviderItemNotFoundError:
-            return JSONResponse(
-                {"code": "NotFound", "description": f"item {iid} not found"},
-                status_code=404,
-            )
-        return Response(status_code=204)
+        return await _write_feature(
+            request,
+            _resource(cid)["providers"][0],
+            lambda provider, body, crs: provider.patch(iid, body, content_crs=crs),
+            lambda _: Response(status_code=204),
+        )
 
     item_handlers = {
         "OPTIONS": _options_item,

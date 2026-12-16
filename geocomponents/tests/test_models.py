@@ -262,6 +262,14 @@ def test_collection_server_managed_with_unknown_token_raises():
         )
 
 
+@pytest.mark.parametrize("name", ["id", "geometry", "crs", "CRS"])
+def test_collection_rejects_reserved_property_names(name):
+    with pytest.raises(ValidationError, match=f"property '{name}' is reserved"):
+        CollectionDef.model_validate(
+            {"name": "c", "fields": [{"name": name, "type": "string"}]}
+        )
+
+
 # ---------------------------------------------------------------------------
 # DatasetDef — pre-code suspects
 # ---------------------------------------------------------------------------
