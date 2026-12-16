@@ -22,7 +22,11 @@ from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
 
-from geocomponents.descriptions.naming import LegalName, validate_unique_names
+from geocomponents.descriptions.naming import (
+    LegalDotName,
+    LegalName,
+    validate_unique_names,
+)
 
 # --------------------------------------------------------------------------
 # Builtin scalar types -> PostgreSQL column types.
@@ -278,6 +282,97 @@ class DatasetDef(BaseModel):
             where=f"dataset {self.name!r} codelists",
         )
         return self
+
+
+# --------------------------------------------------------------------------
+# Domain document definitions
+# --------------------------------------------------------------------------
+
+
+class DomainGeneralDef(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    srid: int
+    has_z: bool
+    outward_identifier: LegalDotName | None = None
+    server_managed: dict[LegalDotName, str] | None = None
+
+    @model_validator(mode="after")
+    def _validate_server_managed(self):
+        validate_unique_names(
+            (key for key in self.server_managed),
+            where="domain general server_managed",
+        )
+        return self
+
+
+class DomainCollectionDef(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    outward_identifier: LegalDotName | None = None
+    server_managed: dict[LegalDotName, str] | None = None
+
+    @model_validator(mode="after")
+    def _validate_server_managed(self):
+        validate_unique_names(
+            (key for key in self.server_managed),
+            where="domain collection server_managed",
+        )
+        return self
+
+
+class DomainDef(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    general: DomainGeneralDef
+    collections: dict[LegalName, DomainCollectionDef] | None = None
+
+    @model_validator(mode="after")
+    def _validate_conflicts(self):
+        if self.collections:
+            validate_unique_names(
+                (name for name in self.collections),
+                where="domain collections",
+            )
+
+        if self.general.outward_identifier and self.collections:
+            for name, coll in self.collections.items():
+                if coll.outward_identifier:
+                    raise ValueError(
+                        f"Conflict: domain general outward_identifier is set, "
+                        f"but collection {name!r} also has an outward_identifier."
+                    )
+
+        if self.general.server_managed and self.collections:
+            validate_unique_names(
+                [
+                    *(key for key in self.general.server_managed),
+                    *(
+                        key
+                        for coll in self.collections.values()
+                        if coll.server_managed
+                        for key in coll.server_managed
+                    ),
+                ],
+                where="server_managed in general and collections",
+            )
+        return self
+
+
+# --------------------------------------------------------------------------
+# Parsed UML
+# --------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class ParsedUML:
+    """Source-independent collection and code-list descriptions, before domain settings."""
+
+    name: str
+    collections: list[dict]
+    codelists: list[dict]
+    title: str
+    description: str
 
 
 # --------------------------------------------------------------------------

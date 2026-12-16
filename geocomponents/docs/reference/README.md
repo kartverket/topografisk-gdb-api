@@ -5,6 +5,7 @@ Use these pages to look up the exact description keys and database behavior.
 ## Descriptions
 
 - [Dataset descriptions](./dataset-descriptions.md) cover dataset-level keys.
+- [Domain file for dataset generation](./domain-file.md) covers the YAML input which enriches a dataset with domain knowledge.
 - [Collection descriptions](./collection-descriptions.md) cover collections and generated columns.
 - [Field descriptions](./field-descriptions.md) cover attributes, nested fields, and built-in types.
 - [Geometry descriptions](./geometry-descriptions.md) cover geometry settings and derived geometries.
