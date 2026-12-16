@@ -90,14 +90,6 @@ def _update(conn, fid: str, feature) -> bool:
     return row[0]
 
 
-def _upsert(conn, feature) -> str:
-    row = conn.execute(
-        "select ogc.feature_upsert(%s, %s, %s)",
-        (_DS, _COLL, json.dumps(feature)),
-    ).fetchone()
-    return str(row[0])
-
-
 def _fetch(conn, fid: str, *, coll: str = _COLL) -> dict | None:
     row = conn.execute(
         "select ogc.feature_item(%s, %s, %s::uuid)",
@@ -156,56 +148,6 @@ def test_create_rejected(oid_conn, case: CreateCase):
     assert exc.value.sqlstate == case.expected_sqlstate
     if "BANE-001" in (case.fid, case.testoi):
         assert "BANE-001" in str(exc.value)
-
-
-# ── Upsert identity resolution ────────────────────────────────────────────────
-#
-# Same contract as create for accepting/rejecting, with one difference:
-# absent identifier → P0001 rather than minting, because upsert needs a stable
-# id to determine whether to insert or update.
-
-_UPSERT_CASES: list[CreateCase] = [
-    CreateCase("feature-id-only", _u(0xA0), None, _u(0xA0), None),
-    CreateCase("oi-path-only", None, _u(0xB0), _u(0xB0), None),
-    CreateCase("both-equal", _u(0xC0), _u(0xC0), _u(0xC0), None),
-    CreateCase("both-different", _u(0xA0), _u(0xB0), None, "P0001"),
-    CreateCase("neither", None, None, None, "P0001"),
-    CreateCase("non-uuid-feature-id", "BANE-001", None, None, "P0001"),
-    CreateCase("non-uuid-oi-path", None, "BANE-001", None, "P0001"),
-]
-
-_UPSERT_ACCEPTED = [c for c in _UPSERT_CASES if c.expected_sqlstate is None]
-_UPSERT_REJECTED = [c for c in _UPSERT_CASES if c.expected_sqlstate is not None]
-
-
-@pytest.mark.parametrize("case", _UPSERT_ACCEPTED, ids=[c.id for c in _UPSERT_ACCEPTED])
-def test_upsert_accepted(oid_conn, case: CreateCase):
-    """Accepted upserts are stored under the resolved id; OI is projected back on read."""
-    new_id = _upsert(oid_conn, _feature(fid=case.fid, testoi=case.testoi))
-    if case.expected_id is not None:
-        assert new_id == case.expected_id
-    got = _fetch(oid_conn, new_id)
-    assert got is not None
-    assert got["id"] == new_id
-    assert _oi_of(got) == new_id
-
-
-@pytest.mark.parametrize("case", _UPSERT_REJECTED, ids=[c.id for c in _UPSERT_REJECTED])
-def test_upsert_rejected(oid_conn, case: CreateCase):
-    """Invalid upserts are rejected with the declared SQLSTATE."""
-    with pytest.raises(psycopg.Error) as exc:
-        _upsert(oid_conn, _feature(fid=case.fid, testoi=case.testoi))
-    assert exc.value.sqlstate == case.expected_sqlstate
-    if "BANE-001" in (case.fid, case.testoi):
-        assert "BANE-001" in str(exc.value)
-
-
-def test_upsert_is_idempotent_on_matching_id(oid_conn):
-    """A second upsert with the same id updates the row; the id is unchanged."""
-    fid = _u(0xD0)
-    id1 = _upsert(oid_conn, _feature(fid=fid))
-    id2 = _upsert(oid_conn, _feature(fid=fid))
-    assert id1 == id2 == fid
 
 
 # ── Update identity guard ──────────────────────────────────────────────────────

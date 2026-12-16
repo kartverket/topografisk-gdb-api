@@ -2,10 +2,6 @@ name: bygning
 srid: 5972
 title: Bygning
 description: Bygningsobjekter fra FKB-Bygning.
-processes:
-  - upsert-batch
-  - import
-
 collections:
   - name: bygning
     title: Bygning

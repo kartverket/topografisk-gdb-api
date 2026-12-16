@@ -18,7 +18,7 @@ The supported `server_managed` tokens are:
 [Issue #137](https://github.com/kartverket/topografisk-gdb-api/issues/137) proposes consolidating the two uses of `outward_identifier` into a single identifier declaration.
 The final name and location have not yet been decided.
 
-The collection-level `outward_identifier` also supplies an identifier for [upsert](./database-api.md) and can be supplied by a client on create.
+The collection-level `outward_identifier` can be supplied by a client on create.
 
 ## Example
 

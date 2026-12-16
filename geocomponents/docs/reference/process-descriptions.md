@@ -11,5 +11,3 @@ Processes listed by the dataset are exposed according to [OGC API - Processes](h
 | Registered ID | Purpose |
 | --- | --- |
 | `hello` | Example process. |
-| `upsert-batch` | Batch upsert process for collections that support upsert. |
-| `import` | Import process backed by an external service. |

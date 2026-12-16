@@ -7,7 +7,6 @@ def expected_simple_description() -> dict:
         "srid": 4326,
         "title": "Example simple features",
         "description": "Simple features with and without a projected identifier.",
-        "processes": ["upsert-batch"],
         "collections": [
             {
                 "name": "with_oi",

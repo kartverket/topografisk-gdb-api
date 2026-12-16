@@ -18,7 +18,6 @@ from conftest import _schema_conn
 
 from geocomponents.descriptions.loader import resolve_dataset
 from geocomponents.descriptions.models import DatasetDef
-from geocomponents.schema import functions, postgis
 from geocomponents.schema.build import build_schema_plan
 from geocomponents.schema.sql_identifiers import identifier, qualified
 
@@ -3683,63 +3682,3 @@ def test_case_schema_cleaning_preserves_catalogue_rows(topology_case_schemas):
                     json.dumps({"type": "Feature", "properties": {}}),
                 ),
             )
-
-
-def test_upsert_rejects_declared_link_property(db):
-    """ogc.feature_upsert raises P0001 for any declared link property.
-
-    Silently dropping links on the bulk-import path would lose data without
-    any error.  The generated _fn_upsert must reject before upserting.
-
-    Uses a self-contained inline schema (not the topology fixture) so this
-    test does not depend on the module-scoped topology_conn.
-    """
-    raw = {
-        "name": "upsert_link_test",
-        "srid": 4326,
-        "collections": [
-            {"name": "anchor", "geometry": {"type": "Point"}},
-            {
-                "name": "doc",
-                "geometry": {"type": "Point"},
-                "outward_identifier": "ext_id",
-                "fields": [{"name": "ext_id", "type": "string"}],
-                "relationships": [{"property": "linkedTo", "target": "anchor"}],
-            },
-        ],
-    }
-    plan = build_schema_plan(resolve_dataset(DatasetDef.model_validate(raw)))
-    doc_plan = next(c for c in plan.collections if c.collection_name == "doc")
-    assert doc_plan.upsert_field is not None
-    assert doc_plan.roles
-
-    setup = psycopg.connect(db, autocommit=False)
-    try:
-        with setup.transaction():
-            setup.execute("drop schema if exists upsert_link_test cascade")
-        postgis.apply_tables(setup, plan)
-        functions.apply_functions(setup, plan)
-    finally:
-        setup.close()
-
-    conn = psycopg.connect(db, autocommit=True)
-    try:
-        feature = json.dumps(
-            {
-                "type": "Feature",
-                "geometry": {"type": "Point", "coordinates": [0, 0]},
-                "properties": {
-                    "ext_id": "EX-1",
-                    "linkedTo": [{"featuretype": "anchor", "id": str(uuid.uuid4())}],
-                },
-            }
-        )
-        with pytest.raises(psycopg.errors.RaiseException) as exc:
-            conn.execute(
-                "select upsert_link_test._doc_upsert(%s::jsonb)",
-                (feature,),
-            )
-        assert exc.value.sqlstate == "P0001"
-    finally:
-        conn.execute("drop schema if exists upsert_link_test cascade")
-        conn.close()

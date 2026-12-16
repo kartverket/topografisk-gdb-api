@@ -1,9 +1,6 @@
-import importlib
-
 import psycopg.errors
 import pytest
 from fixtures.description_cache import resolved_dataset
-from pygeoapi.process.base import ProcessorExecuteError
 
 from geocomponents.api.db_function_provider import (
     ProviderValidationError,
@@ -13,7 +10,6 @@ from geocomponents.api.pygeoapi_provider import (
     PROVIDER_PATH,
     build_config,
 )
-from geocomponents.processes.registry import PROCESS_REGISTRY
 
 PUBLIC_URL = "http://example.org/datasets/cadastre/ogc_api"
 
@@ -43,72 +39,6 @@ def test_resources_are_collections_plus_declared_processes():
     # cadastre declares process 'hello' and has a topology collection 'blocks'.
     assert set(cfg["resources"]) == {"parcels", "buildings", "blocks", "hello"}
     assert cfg["resources"]["hello"]["type"] == "process"
-
-
-def test_fkb_bane_config_exposes_batch_upsert_process():
-    fkb_bane = resolved_dataset("fkb_bane")
-    cfg = _build_config(fkb_bane, "http://example.org/datasets/fkb_bane/ogc_api")
-    process = cfg["resources"]["upsert-batch"]
-    assert process["type"] == "process"
-    assert (
-        process["processor"]["provider_defs"]["jernbaneplattformkant"]["collection"]
-        == "jernbaneplattformkant"
-    )
-
-
-def test_fkb_bane_config_exposes_import_process_shell():
-    fkb_bane = resolved_dataset("fkb_bane")
-    cfg = _build_config(fkb_bane, "http://example.org/datasets/fkb_bane/ogc_api")
-
-    process = cfg["resources"]["import"]
-    assert process["type"] == "process"
-    assert process["processor"]["name"] == PROCESS_REGISTRY["import"]
-    assert process["processor"]["dataset"] == "fkb_bane"
-    assert process["processor"]["dataset_title"] == "FKB-Bane"
-
-
-def test_bygning_config_exposes_batch_upsert_process():
-    bygning = resolved_dataset("bygning")
-    cfg = _build_config(bygning, "http://example.org/datasets/bygning/ogc_api")
-    process = cfg["resources"]["upsert-batch"]
-    assert process["type"] == "process"
-    assert sorted(process["processor"]["provider_defs"]) == [
-        "bygning",
-        "bygning_omrade",
-        "bygning_posisjon",
-        "bygning_senterlinje",
-    ]
-
-
-def test_import_processor_matches_gcjobs_shell_metadata_and_is_not_executable():
-    module_name, _, class_name = PROCESS_REGISTRY["import"].rpartition(".")
-    import_module = importlib.import_module(module_name)
-    processor_class = getattr(import_module, class_name)
-    processor = processor_class(
-        {
-            "name": PROCESS_REGISTRY["import"],
-            "dataset_title": "FKB-Bane",
-        }
-    )
-
-    assert processor.metadata["id"] == "import"
-    assert processor.metadata["title"] == {"en": "Import FKB-Bane"}
-    assert processor.metadata["description"] == {
-        "en": "Asynchronously import a multipart upload into the FKB-Bane dataset."
-    }
-    assert processor.metadata["jobControlOptions"] == ["async-execute"]
-    assert processor.metadata["outputs"] == {
-        "jobID": {
-            "title": "Job ID",
-            "description": "Identifier of the accepted import job.",
-            "schema": {"type": "string"},
-        }
-    }
-    with pytest.raises(
-        ProcessorExecuteError,
-        match="gcapi routes import execution to gcjobs",
-    ):
-        processor.execute({})
 
 
 def test_processes_are_only_the_declared_ones():
@@ -147,7 +77,6 @@ def test_bygning_config_exposes_editable_multilinestring_collection():
     cfg = _build_config(bygning, "http://example.org/datasets/bygning/ogc_api")
     provider = cfg["resources"]["bygning"]["providers"][0]
     assert provider["editable"] is True
-    assert provider["upsert_field"] == "lokalid"
     assert provider["storage_crs"] == "http://www.opengis.net/def/crs/EPSG/0/5972"
     assert provider["crs"] == [
         "http://www.opengis.net/def/crs/OGC/1.3/CRS84",
@@ -161,7 +90,6 @@ def test_bygning_config_exposes_editable_multipolygon_collection():
     cfg = _build_config(bygning, "http://example.org/datasets/bygning/ogc_api")
     provider = cfg["resources"]["bygning_omrade"]["providers"][0]
     assert provider["editable"] is True
-    assert provider["upsert_field"] == "lokalid"
     assert provider["storage_crs"] == "http://www.opengis.net/def/crs/EPSG/0/5972"
     assert provider["crs"] == [
         "http://www.opengis.net/def/crs/OGC/1.3/CRS84",
@@ -175,7 +103,6 @@ def test_bygning_config_exposes_editable_centerline_collection():
     cfg = _build_config(bygning, "http://example.org/datasets/bygning/ogc_api")
     provider = cfg["resources"]["bygning_senterlinje"]["providers"][0]
     assert provider["editable"] is True
-    assert provider["upsert_field"] == "lokalid"
     assert provider["storage_crs"] == "http://www.opengis.net/def/crs/EPSG/0/5972"
     assert provider["crs"] == [
         "http://www.opengis.net/def/crs/OGC/1.3/CRS84",
@@ -189,7 +116,6 @@ def test_bygning_config_exposes_editable_point_collection():
     cfg = _build_config(bygning, "http://example.org/datasets/bygning/ogc_api")
     provider = cfg["resources"]["bygning_posisjon"]["providers"][0]
     assert provider["editable"] is True
-    assert provider["upsert_field"] == "lokalid"
     assert provider["storage_crs"] == "http://www.opengis.net/def/crs/EPSG/0/5972"
     assert provider["crs"] == [
         "http://www.opengis.net/def/crs/OGC/1.3/CRS84",
@@ -198,12 +124,11 @@ def test_bygning_config_exposes_editable_point_collection():
     assert provider["always_xy"] is True
 
 
-def test_fkb_bane_config_exposes_derived_eksternpeker_upsert_field():
+def test_fkb_bane_config_exposes_editable_projected_collection():
     fkb_bane = resolved_dataset("fkb_bane")
     cfg = _build_config(fkb_bane, "http://example.org/datasets/fkb_bane/ogc_api")
     provider = cfg["resources"]["jernbaneplattformkant"]["providers"][0]
     assert provider["editable"] is True
-    assert provider["upsert_field"] == "identifikasjon.lokalid"
     assert provider["storage_crs"] == "http://www.opengis.net/def/crs/EPSG/0/5973"
 
 

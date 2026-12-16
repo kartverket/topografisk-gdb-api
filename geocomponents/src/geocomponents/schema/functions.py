@@ -497,11 +497,6 @@ $q$,
         'geometry', '[]'::jsonb);
 end;
 $disp$""",
-        _write_dispatch_statement(
-            "upsert",
-            args=(("feature", "jsonb"),),
-            result_type="uuid",
-        ),
         _comment_statement(
             "_collection_feature_model(text, text)",
             "Return the feature_model declared for one dataset collection from <dataset>.collection_capability. "
@@ -573,13 +568,6 @@ $disp$""",
             "delete removes all rows where this feature is the source."
             "A property key not declared in the description is silently ignored. "
             "Invalid link inputs raise P0001: wrong featuretype, wrong identifier key, unknown target, duplicate target.",
-        ),
-        _comment_statement(
-            "feature_upsert(text, text, jsonb)",
-            "Upsert one feature by the collection business key through the generated per-collection writer. "
-            "Precondition: dataset and collection must resolve to a collection with a generated upsert function. "
-            "Returns the stable uuid for the stored feature. "
-            "Raises P0001 for topology collections, where ogc.transaction is the write path, and class 42 for unknown dataset, missing upsert support, or broken deployment.",
         ),
         (_SCHEMA_DIR / "collection_schemas.sql").read_text(encoding="utf-8"),
     ]
@@ -1101,20 +1089,6 @@ def _link_write_put(role: CollectionRolePlan, source: str) -> str:
         (source_collection, source_id, property, target_id)
       select '{src}', fid, '{prop}', unnest(_ids_{vname});
   end if;"""
-
-
-def _link_upsert_guards(roles: tuple[CollectionRolePlan, ...]) -> str:
-    """Reject any declared link property present in an upsert document."""
-    checks = []
-    for role in roles:
-        prop = _quote_key(role.property)
-        checks.append(
-            f"  if feature->'properties' ? '{prop}' then\n"
-            f"    raise exception 'property {prop}: upsert does not support link"
-            f" properties; use ogc.transaction' using errcode = 'P0001';\n"
-            f"  end if;"
-        )
-    return "\n".join(checks) + ("\n" if checks else "")
 
 
 def _fn_associations(plan: CollectionPlan) -> str:
@@ -1959,83 +1933,6 @@ end;
 $func$"""
 
 
-def _fn_upsert(plan: CollectionPlan) -> str:
-    t = plan.table
-    oi = _oi_column(t)
-    writable = t.writable_columns
-    sw = _server_write_columns(t)
-    cols = ", ".join(
-        [f'"{t.id_column}"', f'"{t.geometry.name}"']
-        + [f'"{c.name}"' for c in writable]
-        + [f'"{c.name}"' for c in sw]
-    )
-    if oi:
-        col_key = _quote_key(oi.name)
-        sub_key = _quote_key(oi.id_inject_key)
-        oi_declare = (
-            f"  _oi_raw text := feature->'properties'->'{col_key}'->>'{sub_key}';\n"
-        )
-        oi_resolve = (
-            "  if _oi_raw is null and (feature->>'id') is null then\n"
-            "    raise exception 'upsert requires an identifier' using errcode = 'P0001';\n"
-            "  end if;\n"
-            "  if (feature->>'id') is not null and _oi_raw is not null\n"
-            "     and (feature->>'id') <> _oi_raw then\n"
-            "    raise exception 'feature.id and outward identifier disagree: %, %',\n"
-            "      feature->>'id', _oi_raw using errcode = 'P0001';\n"
-            "  end if;\n"
-            "  result_id := coalesce((feature->>'id')::uuid, _oi_raw::uuid);\n"
-        )
-        id_checks = "\n".join(
-            (
-                _uuid_check("feature->>'id'", "id"),
-                _uuid_check("_oi_raw", f"{oi.name}.{oi.id_inject_key}"),
-            )
-        )
-        id_val = "result_id"
-    else:
-        oi_declare = ""
-        oi_resolve = ""
-        id_checks = _uuid_check("feature->>'id'", "id")
-        id_val = "coalesce((feature->>'id')::uuid, gen_random_uuid())"
-    vals = ", ".join(
-        [id_val, _geometry_insert_value(plan)]
-        + [_prop_read(c) for c in writable]
-        + [c.server_write_expr for c in sw]
-    )
-    sets = [f'"{t.geometry.name}" = excluded."{t.geometry.name}"']
-    sets += [f'"{c.name}" = excluded."{c.name}"' for c in writable]
-    sets += [f'"{c.name}" = {c.server_write_expr}' for c in sw]
-    set_clause = ",\n      ".join(sets)
-    validations = [
-        id_checks,
-        *_enum_checks(writable, guarded_by_presence=False),
-        *_length_checks(writable, guarded_by_presence=False),
-        *_nested_checks(writable, guarded_by_presence=False),
-        *_geom_checks(plan, guarded_by_presence=False),
-    ]
-    guard_block = ("\n".join(validations) + "\n") if validations else ""
-    upsert_guards = _link_upsert_guards(plan.roles)
-    declare = (
-        f"declare result_id uuid;\n{oi_declare}"
-        if oi_declare
-        else "declare result_id uuid;"
-    )
-    return f"""\
-create or replace function {qualified(plan.functions["upsert"])}(feature jsonb)
-returns uuid language plpgsql as $func$
-{declare}
-begin
-{upsert_guards}{guard_block}{oi_resolve}  insert into {qualified(t.qualified)} ({cols})
-  values ({vals})
-  on conflict ("{t.id_column}") do update set
-      {set_clause}
-  returning "{t.id_column}" into result_id;
-  return result_id;
-end;
-$func$"""
-
-
 def _fn_replace(plan: CollectionPlan) -> str:
     t = plan.table
     oi = _oi_column(t)
@@ -2195,7 +2092,6 @@ _BUILDER_BY_OP = {
     "replace": _fn_replace,
     "update": _fn_update,
     "delete": _fn_delete,
-    "upsert": _fn_upsert,
 }
 
 

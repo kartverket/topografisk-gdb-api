@@ -330,8 +330,6 @@ class ResolvedCollection:
     fields: tuple[ResolvedField, ...]
     relationships: tuple[ResolvedRelationship, ...]
     derived: ResolvedDerivedDef | None = None
-    upsert_field: str | None = None
-    upsert_path: str | None = None
     has_z: bool = False
     geometry_required: bool = True
     bounds: BoundsValue | None = None
@@ -352,10 +350,6 @@ class ResolvedCollection:
     def supports_crud(self) -> bool:
         """Simple features get per-feature Part 4 CRUD; topology does not (yet)."""
         return self.feature_model == "simple"
-
-    @property
-    def supports_upsert(self) -> bool:
-        return self.supports_crud and self.upsert_field is not None
 
 
 @dataclass(frozen=True)

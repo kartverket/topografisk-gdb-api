@@ -20,7 +20,6 @@ from geocomponents.descriptions.models import (
 )
 from geocomponents.schema.plan import (
     READ_OPS,
-    UPSERT_OP,
     WRITE_OPS,
     AssociationRoleRow,
     CollectionPlan,
@@ -278,10 +277,9 @@ def build_schema_plan(dataset: ResolvedDataset) -> SchemaPlan:
     collections: list[CollectionPlan] = []
     for coll in dataset.collections:
         table = _build_table(schema, coll, dataset.srid)
-        ops = READ_OPS + WRITE_OPS
-        if coll.supports_upsert:
-            ops += (UPSERT_OP,)
-        functions = {op: internal_function(schema, coll.name, op) for op in ops}
+        functions = {
+            op: internal_function(schema, coll.name, op) for op in READ_OPS + WRITE_OPS
+        }
         roles = tuple(
             _build_role(rel, schema, coll_by_name[rel.target])
             for rel in coll.relationships
@@ -293,8 +291,6 @@ def build_schema_plan(dataset: ResolvedDataset) -> SchemaPlan:
                 table=table,
                 functions=functions,
                 bounds=coll.bounds,
-                upsert_field=coll.upsert_field,
-                upsert_path=coll.upsert_path,
                 roles=roles,
                 derived=_build_derived(coll, schema),
                 footprint_owner_roles=_build_footprint_owner_roles(coll, schema),

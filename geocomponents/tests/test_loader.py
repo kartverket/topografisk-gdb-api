@@ -548,7 +548,7 @@ def test_feature_model_and_processes_resolve():
     assert by_name["blocks"].supports_crud is False
 
 
-def test_fkb_bane_dataset_resolves_expected_geometry_and_upsert_field():
+def test_fkb_bane_dataset_resolves_expected_geometry():
     fkb_bane = next(
         d for d in load_resolved_datasets(DESCRIPTIONS) if d.name == "fkb_bane"
     )
@@ -561,12 +561,9 @@ def test_fkb_bane_dataset_resolves_expected_geometry_and_upsert_field():
     for coll in fkb_bane.collections:
         assert coll.geometry_type == "MultiLineString"
         assert coll.has_z is True
-        assert coll.upsert_field == "identifikasjon.lokalid"
-        assert coll.upsert_path == "identifikasjon.lokalid"
-        assert coll.supports_upsert
 
 
-def test_bygning_dataset_resolves_expected_geometry_and_upsert_field():
+def test_bygning_dataset_resolves_expected_geometry():
     bygning = next(
         d for d in load_resolved_datasets(DESCRIPTIONS) if d.name == "bygning"
     )
@@ -581,34 +578,22 @@ def test_bygning_dataset_resolves_expected_geometry_and_upsert_field():
     linework = next(coll for coll in bygning.collections if coll.name == "bygning")
     assert linework.geometry_type == "MultiLineString"
     assert linework.has_z is True
-    assert linework.upsert_field == "lokalid"
-    assert linework.upsert_path == "lokalid"
-    assert linework.supports_upsert
 
     area = next(coll for coll in bygning.collections if coll.name == "bygning_omrade")
     assert area.geometry_type == "MultiPolygon"
     assert area.has_z is True
-    assert area.upsert_field == "lokalid"
-    assert area.upsert_path == "lokalid"
-    assert area.supports_upsert
 
     centerline = next(
         coll for coll in bygning.collections if coll.name == "bygning_senterlinje"
     )
     assert centerline.geometry_type == "MultiLineString"
     assert centerline.has_z is True
-    assert centerline.upsert_field == "lokalid"
-    assert centerline.upsert_path == "lokalid"
-    assert centerline.supports_upsert
 
     position = next(
         coll for coll in bygning.collections if coll.name == "bygning_posisjon"
     )
     assert position.geometry_type == "Point"
     assert position.has_z is True
-    assert position.upsert_field == "lokalid"
-    assert position.upsert_path == "lokalid"
-    assert position.supports_upsert
 
 
 def test_unknown_process_raises_clear_error():
@@ -724,7 +709,7 @@ def test_same_nested_field_name_is_allowed_in_different_objects(simple_descripti
 
 
 def test_collection_and_process_names_share_the_api_namespace(simple_description):
-    simple_description["processes"].append("hello")
+    simple_description["processes"] = ["hello"]
     simple_description["collections"].append({"name": "Hello"})
     with pytest.raises(ValidationError, match="conflict"):
         DatasetDef.model_validate(simple_description)

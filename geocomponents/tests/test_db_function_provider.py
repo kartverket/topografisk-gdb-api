@@ -7,7 +7,6 @@ from pygeoapi.crs import create_crs_transform_spec
 from geocomponents.api.db_function_provider import (
     DbFunctionProvider,
     _as_feature_dict,
-    _as_feature_list,
     _json_text,
 )
 
@@ -15,7 +14,6 @@ from geocomponents.api.db_function_provider import (
 def test_json_feature_round_trip_preserves_utf8() -> None:
     feature = {"properties": {"navn": "Mønelinje"}}
     assert _as_feature_dict(_json_text(feature).encode("utf-8")) == feature
-    assert _as_feature_list(_json_text([feature]).encode("utf-8")) == [feature]
 
 
 @pytest.mark.parametrize("payload", ['{"value": NaN}', b"\xff"])
