@@ -613,7 +613,11 @@ def _scalar_properties_object(table: TablePlan, alias: str) -> str:
                 f'{alias}."{table.id_column}"::text))'
             )
         pairs.append(f"'{_quote_key(col.name)}', {val}")
-    return "jsonb_build_object(\n      " + ",\n      ".join(pairs) + "\n    )"
+    return (
+        "jsonb_strip_nulls(jsonb_build_object(\n      "
+        + ",\n      ".join(pairs)
+        + "\n    ))"
+    )
 
 
 def _association_element_object(role: CollectionRolePlan, target_id_sql: str) -> str:
