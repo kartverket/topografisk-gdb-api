@@ -30,17 +30,24 @@ Optional properties are left out of `required`; property types never include `nu
 
 | Function | Arguments | Operation | Returns |
 | --- | --- | --- | --- |
-| `ogc.feature_items` | `dataset text, collection text, bbox float8[] = NULL, lim int = 10, off int = 0, with_matched boolean = true` | List features in a collection, optionally filtering by bounding box and paginating with limit and offset. | `jsonb` GeoJSON FeatureCollection |
-| `ogc.feature_item` | `dataset text, collection text, fid uuid` | Get a feature by its ID. | `jsonb` GeoJSON Feature, or `NULL` if absent |
+| `ogc.feature_items` | `dataset text, collection text, bbox float8[] = NULL, lim int = 10, off int = 0, with_matched boolean = true, crs int = NULL` | List features in a collection, optionally filtering by bounding box and paginating with limit and offset. | `jsonb` GeoJSON FeatureCollection |
+| `ogc.feature_item` | `dataset text, collection text, fid uuid, crs int = NULL` | Get a feature by its ID. | `jsonb` GeoJSON Feature, or `NULL` if absent |
+
+`bbox` is in the dataset's storage CRS.
+`crs` is the EPSG SRID to return geometries in; `NULL` returns the storage CRS.
 
 ## Write features
 
 | Function | Arguments | Operation | Returns |
 | --- | --- | --- | --- |
-| `ogc.feature_create` | `dataset text, collection text, feature jsonb` | Add a feature to a collection. | `uuid` of the created feature |
-| `ogc.feature_replace` | `dataset text, collection text, fid uuid, feature jsonb` | Replace a feature's content by ID. | `boolean`: whether the feature was found and replaced |
-| `ogc.feature_update` | `dataset text, collection text, fid uuid, feature jsonb` | Update only fields supplied in the feature. | `boolean`: whether the feature was found and updated |
+| `ogc.feature_create` | `dataset text, collection text, feature jsonb, content_crs int = NULL` | Add a feature to a collection. | `uuid` of the created feature |
+| `ogc.feature_replace` | `dataset text, collection text, fid uuid, feature jsonb, content_crs int = NULL` | Replace a feature's content by ID. | `boolean`: whether the feature was found and replaced |
+| `ogc.feature_update` | `dataset text, collection text, fid uuid, feature jsonb, content_crs int = NULL` | Update only fields supplied in the feature. | `boolean`: whether the feature was found and updated |
 | `ogc.feature_delete` | `dataset text, collection text, fid uuid` | Remove a feature by ID. | `boolean`: whether the feature was found and deleted |
+
+`content_crs` is the EPSG SRID of the feature's coordinates; `NULL` means the storage CRS.
+Geometries are stored in the storage CRS.
+Coordinates that cannot be transformed from `content_crs` raise `P0001`.
 
 `feature_create`, `feature_replace`, `feature_update`, and `feature_delete` are single-feature operations for collections with `feature_model: simple` (the default).
 `feature_create` does not require an identifier: it generates a UUID when none is supplied.

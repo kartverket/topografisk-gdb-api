@@ -33,6 +33,7 @@ from geocomponents.schema.plan import (
     DerivedPlan,
     DerivedRolePlan,
     FootprintOwnerRolePlan,
+    GeometryColumnPlan,
     NestedFieldPlan,
     SchemaPlan,
     TablePlan,
@@ -81,8 +82,15 @@ def dispatch_statements() -> list[str]:
         *,
         args: tuple[tuple[str, str], ...],
         result_type: str,
+        takes_content: bool = True,
     ) -> str:
-        args_sql = ", ".join(f"{name} {sql_type}" for name, sql_type in args)
+        if takes_content:
+            # The SRID of the feature's coordinates; null means the storage CRS.
+            args = (*args, ("content_crs", "integer"))
+        args_sql = ", ".join(
+            f"{name} {sql_type}" + (" default null" if name == "content_crs" else "")
+            for name, sql_type in args
+        )
         call_sql = ", ".join(f"${idx}" for idx, _ in enumerate(args, start=1))
         using_sql = ", ".join(name for name, _ in args)
         return f"""\
@@ -128,22 +136,23 @@ $disp$""",
 create or replace function {s}.feature_items(
     dataset text, collection text,
     bbox float8[] default null, lim int default 10, off int default 0,
-    with_matched boolean default true)
+    with_matched boolean default true, crs integer default null)
 returns jsonb language plpgsql stable as $disp$
 declare result jsonb;
 begin
-  execute format('select %I.%I($1, $2, $3, $4)', dataset, '_' || collection || '_items')
-    into result using bbox, lim, off, with_matched;
+  execute format('select %I.%I($1, $2, $3, $4, $5)', dataset, '_' || collection || '_items')
+    into result using bbox, lim, off, with_matched, crs;
   return result;
 end;
 $disp$""",
         f"""\
-create or replace function {s}.feature_item(dataset text, collection text, fid uuid)
+create or replace function {s}.feature_item(
+    dataset text, collection text, fid uuid, crs integer default null)
 returns jsonb language plpgsql stable as $disp$
 declare result jsonb;
 begin
-  execute format('select %I.%I($1)', dataset, '_' || collection || '_item')
-    into result using fid;
+  execute format('select %I.%I($1, $2)', dataset, '_' || collection || '_item')
+    into result using fid, crs;
   return result;
 end;
 $disp$""",
@@ -166,6 +175,7 @@ $disp$""",
             "delete",
             args=(("fid", "uuid"),),
             result_type="boolean",
+            takes_content=False,
         ),
         f"""\
 create or replace function {s}.transaction(dataset text, document jsonb)
@@ -513,36 +523,41 @@ $disp$""",
             "Raises class 42 for an unknown dataset or broken deployment.",
         ),
         _comment_statement(
-            "feature_items(text, text, float8[], integer, integer, boolean)",
+            "feature_items(text, text, float8[], integer, integer, boolean, integer)",
             "Return a GeoJSON FeatureCollection for one dataset collection. "
+            "bbox is in the storage CRS; geometries are returned in the crs SRID, or the storage CRS when crs is NULL. "
             "Precondition: dataset and collection must resolve to generated read functions. "
             "Returns a jsonb FeatureCollection. "
             "Raises if the generated read function is missing.",
         ),
         _comment_statement(
-            "feature_item(text, text, uuid)",
+            "feature_item(text, text, uuid, integer)",
             "Return one GeoJSON Feature for a dataset collection id. "
+            "Geometries are returned in the crs SRID, or the storage CRS when crs is NULL. "
             "Precondition: dataset and collection must resolve to generated read functions. "
             "Returns a jsonb Feature, or NULL when the id is absent. "
             "Raises if the generated read function is missing.",
         ),
         _comment_statement(
-            "feature_create(text, text, jsonb)",
+            "feature_create(text, text, jsonb, integer)",
             "Create one feature through the generated per-collection writer. "
+            "Geometries are read in the content_crs SRID, or the storage CRS when content_crs is NULL. "
             "Precondition: dataset and collection must resolve to a simple-feature collection with a generated create function. "
             "Returns the new uuid. "
             "Raises P0001 for topology collections, where ogc.transaction is the write path, and class 42 for unknown dataset or broken deployment.",
         ),
         _comment_statement(
-            "feature_replace(text, text, uuid, jsonb)",
+            "feature_replace(text, text, uuid, jsonb, integer)",
             "Replace one feature through the generated per-collection writer. "
+            "Geometries are read in the content_crs SRID, or the storage CRS when content_crs is NULL. "
             "Precondition: dataset and collection must resolve to a simple-feature collection with a generated replace function. "
             "Returns true when a matching feature was replaced. "
             "Raises P0001 for topology collections, where ogc.transaction is the write path, and class 42 for unknown dataset or broken deployment.",
         ),
         _comment_statement(
-            "feature_update(text, text, uuid, jsonb)",
+            "feature_update(text, text, uuid, jsonb, integer)",
             "Patch one feature through the generated per-collection writer. "
+            "Geometries are read in the content_crs SRID, or the storage CRS when content_crs is NULL. "
             "Precondition: dataset and collection must resolve to a simple-feature collection with a generated update function. "
             "Returns true when a matching feature was updated. "
             "Raises P0001 for topology collections, where ogc.transaction is the write path, and class 42 for unknown dataset or broken deployment.",
@@ -560,6 +575,7 @@ $disp$""",
             "Returns a report whose shape is documented in geocomponents/docs/reference/transactions.md. "
             "For a data problem it rolls back to a savepoint and returns committed:false carrying the rejected item or document-level reason; it does not raise. "
             "Client-supplied feature ids are honored on insert here; ogc.feature_create strips them. "
+            "Feature geometries are read in the storage CRS. "
             "Raises only for an unknown dataset, or a class-42 error from an undefined function, table, or column, which signals a broken deployment rather than bad input. "
             "Relationship-write contract for each declared link property: "
             "insert writes one association row per element, target resolved by outward-identifier lookup and stored as its uuid. "
@@ -661,27 +677,41 @@ def _feature_object(
     plan: CollectionPlan, alias: str, assoc_expr: str | None = None
 ) -> str:
     table = plan.table
-    geom = table.geometry.name
     return (
         "jsonb_build_object(\n"
         "    'type', 'Feature',\n"
         f"    'id', {alias}.\"{table.id_column}\",\n"
-        f"    'geometry', ST_AsGeoJSON({alias}.\"{geom}\")::jsonb,\n"
+        f"    'geometry', {_geometry_to_geojson(table.geometry, alias)},\n"
         f"    'properties', {_properties_object(plan, alias, assoc_expr)}\n"
         "  )"
     )
 
 
+def _requested_srid(geom: GeometryColumnPlan) -> str:
+    """The SRID named by the function's ``crs`` argument; null means storage."""
+    return f"coalesce(crs, {geom.srid})"
+
+
+def _geometry_to_geojson(geom: GeometryColumnPlan, alias: str) -> str:
+    # options 0: no legacy GeoJSON "crs" member; Content-Crs names the CRS.
+    return (
+        f'ST_AsGeoJSON(ST_Transform({alias}."{geom.name}", '
+        f"{_requested_srid(geom)}), 9, 0)::jsonb"
+    )
+
+
 def _geom_from_feature(table: TablePlan) -> str:
-    geom = (
+    geom = table.geometry
+    stored = (
         "case when jsonb_typeof(feature->'geometry') = 'object' "
-        f"then ST_SetSRID(ST_GeomFromGeoJSON(feature->'geometry'), {table.geometry.srid}) "
+        "then topogdb.geometry_from_geojson(feature->'geometry', "
+        f"{_requested_srid(geom)}, {geom.srid}) "
         "else null end"
     )
-    if table.geometry.has_z:
+    if geom.has_z:
         # Accept 2D GeoJSON into *Z columns (missing Z becomes 0).
-        return f"ST_Force3D({geom})"
-    return geom
+        return f"ST_Force3D({stored})"
+    return stored
 
 
 def _prop_read(col: ColumnPlan) -> str:
@@ -1767,7 +1797,7 @@ $func$"""
 def _fn_item(plan: CollectionPlan) -> str:
     t = plan.table
     return f"""\
-create or replace function {qualified(plan.functions["item"])}(fid uuid)
+create or replace function {qualified(plan.functions["item"])}(fid uuid, crs integer default null)
 returns jsonb language sql stable as $func$
     with link_props as (
         select {_association_properties_object(plan, "fid")} as props
@@ -1816,7 +1846,7 @@ def _fn_items(plan: CollectionPlan) -> str:
     return f"""\
 create or replace function {qualified(plan.functions["items"])}(
     bbox float8[] default null, lim int default 10, off int default 0,
-    with_matched boolean default true)
+    with_matched boolean default true, crs integer default null)
 returns jsonb language sql stable as $func$
   with filtered as (
     select t.* from {qualified(t.qualified)} t
@@ -1915,7 +1945,7 @@ def _fn_create(plan: CollectionPlan) -> str:
     link_write = "\n".join(_link_write_create(r, plan.collection_name) for r in roles)
     link_write_block = ("\n" + link_write) if link_write else ""
     return f"""\
-create or replace function {qualified(plan.functions["create"])}(feature jsonb)
+create or replace function {qualified(plan.functions["create"])}(feature jsonb, crs integer default null)
 returns uuid language plpgsql as $func$
 {declare}
 begin
@@ -1972,7 +2002,7 @@ def _fn_replace(plan: CollectionPlan) -> str:
     link_inserts_block = (link_inserts + "\n") if link_inserts else ""
     return (
         f"""\
-create or replace function {qualified(plan.functions["replace"])}(fid uuid, feature jsonb)
+create or replace function {qualified(plan.functions["replace"])}(fid uuid, feature jsonb, crs integer default null)
 returns boolean language plpgsql as $func$
 {declare_block}
 begin
@@ -1985,7 +2015,7 @@ end;
 $func$"""
         if roles
         else f"""\
-create or replace function {qualified(plan.functions["replace"])}(fid uuid, feature jsonb)
+create or replace function {qualified(plan.functions["replace"])}(fid uuid, feature jsonb, crs integer default null)
 returns boolean language plpgsql as $func$
 begin
 {guard_block}{oi_guard}  update {qualified(t.qualified)} set
@@ -2039,7 +2069,7 @@ def _fn_update(plan: CollectionPlan) -> str:
     link_patch_block = (link_patch + "\n") if link_patch else ""
     return (
         f"""\
-create or replace function {qualified(plan.functions["update"])}(fid uuid, feature jsonb)
+create or replace function {qualified(plan.functions["update"])}(fid uuid, feature jsonb, crs integer default null)
 returns boolean language plpgsql as $func$
 {declare_block}
 begin
@@ -2052,7 +2082,7 @@ end;
 $func$"""
         if roles
         else f"""\
-create or replace function {qualified(plan.functions["update"])}(fid uuid, feature jsonb)
+create or replace function {qualified(plan.functions["update"])}(fid uuid, feature jsonb, crs integer default null)
 returns boolean language plpgsql as $func$
 begin
 {guard_block}{oi_guard}  update {qualified(t.qualified)} set

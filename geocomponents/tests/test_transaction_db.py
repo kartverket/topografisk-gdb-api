@@ -31,7 +31,7 @@ def test_transaction_class_42_deployment_error_propagates_as_psycopg_error(conn)
 
     with conn.cursor() as cur:
         cur.execute(
-            f"alter function cadastre._parcels_create(jsonb) rename to {broken_name}"
+            f"alter function cadastre._parcels_create(jsonb, integer) rename to {broken_name}"
         )
         try:
             with pytest.raises(psycopg.Error) as excinfo:
@@ -53,7 +53,7 @@ def test_transaction_class_42_deployment_error_propagates_as_psycopg_error(conn)
             assert excinfo.value.sqlstate.startswith("42")
         finally:
             cur.execute(
-                f"alter function cadastre.{broken_name}(jsonb) rename to _parcels_create"
+                f"alter function cadastre.{broken_name}(jsonb, integer) rename to _parcels_create"
             )
 
 

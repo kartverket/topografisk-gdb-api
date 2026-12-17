@@ -152,8 +152,8 @@ def test_has_z_collections_force_3d_on_ingest():
     sql = "\n".join(function_statements(plan))
     assert (
         "ST_Force3D(case when jsonb_typeof(feature->'geometry') = 'object' "
-        "then ST_SetSRID(ST_GeomFromGeoJSON(feature->'geometry'), 5973) "
-        "else null end)" in sql
+        "then topogdb.geometry_from_geojson(feature->'geometry', "
+        "coalesce(crs, 5973), 5973) else null end)" in sql
     )
 
     cadastre_sql = "\n".join(function_statements(_plan("cadastre")))

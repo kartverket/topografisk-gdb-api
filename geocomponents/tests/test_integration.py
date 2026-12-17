@@ -26,6 +26,11 @@ from geocomponents.schema.build import build_schema_plan
 
 API = "/datasets/cadastre/ogc_api"
 BYGNING_API = "/datasets/bygning/ogc_api"
+# Bygning features below carry storage (EPSG:5972) coordinates.
+BYGNING_HEADERS = {
+    "content-type": "application/geo+json",
+    "content-crs": "<http://www.opengis.net/def/crs/EPSG/0/5972>",
+}
 PARCEL = {
     "type": "Feature",
     "geometry": {
