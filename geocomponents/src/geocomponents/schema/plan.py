@@ -1,8 +1,8 @@
 """DB-neutral schema plan.
 
 A ``SchemaPlan`` is the intermediate between a description and a concrete
-database. It says *what* must exist (a namespace, tables, columns, a geometry
-column, foreign keys, and the set of read/CRUD operations) without saying *how*
+database. It says *what* must exist (a namespace, tables, columns, geometry
+columns, foreign keys, and the set of read/CRUD operations) without saying *how*
 any particular database realises it. The PostGIS adapter (``postgis.py`` +
 ``functions.py``) is one consumer; a future migration emitter or a different
 database backend would be another, reusing this same plan.
@@ -64,8 +64,8 @@ class CollectionRolePlan:
     property: str  # verbatim UML role name, e.g. 'boundedByOuter'
     target_collection: str  # bare collection name, e.g. 'border1'
     target_table: str  # schema-qualified, e.g. 'topology.border1'
-    oi_leaf: str  # expected identifier key in the wire element, e.g. 'lokalid' or 'id'
-    oi_lookup_cond: str  # SQL WHERE predicate: <oi_expr> = <wire_value_expr>
+    id_leaf: str  # expected identifier key in the wire element, e.g. 'lokalid' or 'id'
+    id_lookup_cond: str  # SQL WHERE predicate matching the wire value to the row id
 
 
 @dataclass(frozen=True)
@@ -75,6 +75,7 @@ class DerivedRolePlan:
     property: str
     target_collection: str
     target_table: str
+    target_geometry: str
     when_field: str | None = None
 
 
@@ -83,6 +84,7 @@ class DerivedPlan:
     """Everything the footprint-verdict generator needs for one collection."""
 
     rule: str
+    geometry: str  # the column the derived geometry is stored in
     required: bool
     areas: DerivedAreas
     holes: DerivedHoles
@@ -127,12 +129,9 @@ class ColumnPlan:
     nullable: bool = True
     primary_key: bool = False
     default: str | None = None
-    auto_increment: bool = False
     max_length: int | None = None
     # JSONB-only: keys stripped from incoming feature properties before storing.
     strip_keys: tuple[str, ...] = ()
-    # JSONB-only: key injected as id::text in the GeoJSON read response.
-    id_inject_key: str | None = None
     # JSONB-only: (key, sql_expr) pairs injected when writing to the DB.
     write_inject: tuple[tuple[str, str], ...] = ()
     # Permitted code values for DB-level validation (empty = no validation).
@@ -151,6 +150,8 @@ class GeometryColumnPlan:
     srid: int
     has_z: bool = False
     nullable: bool = False
+    # Derived geometries are computed by the server, never read from a feature.
+    writable: bool = True
 
     @property
     def postgis_type(self) -> str:
@@ -172,13 +173,24 @@ class TablePlan:
     schema: str
     name: str
     columns: tuple[ColumnPlan, ...]
-    geometry: GeometryColumnPlan
+    geometries: tuple[GeometryColumnPlan, ...]
+    primary_geometry: str
     foreign_keys: tuple[ForeignKeyPlan, ...] = ()
     indexes: tuple[IndexPlan, ...] = ()
+    # Property path that projects the row id; a top-level one has no column.
+    id_path: tuple[str, ...] | None = None
 
     @property
     def qualified(self) -> str:
         return f"{self.schema}.{self.name}"
+
+    def geometry(self, name: str) -> GeometryColumnPlan:
+        return next(g for g in self.geometries if g.name == name)
+
+    @property
+    def secondary_geometries(self) -> tuple[GeometryColumnPlan, ...]:
+        """Geometries GeoJSON carries in ``properties``."""
+        return tuple(g for g in self.geometries if g.name != self.primary_geometry)
 
     @property
     def id_column(self) -> str:
@@ -194,11 +206,7 @@ class TablePlan:
 
     @property
     def writable_columns(self) -> list[ColumnPlan]:
-        return [
-            c
-            for c in self.property_columns
-            if not c.auto_increment and not c.server_write_expr
-        ]
+        return [c for c in self.property_columns if not c.server_write_expr]
 
 
 @dataclass(frozen=True)
@@ -215,14 +223,6 @@ class CollectionPlan:
     @property
     def id_field(self) -> str:
         return self.table.id_column
-
-    @property
-    def geometry_field(self) -> str:
-        return self.table.geometry.name
-
-    @property
-    def geometry_writable(self) -> bool:
-        return self.derived is None
 
 
 @dataclass(frozen=True)

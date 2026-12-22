@@ -496,7 +496,8 @@ def _stored_geometry_equals(
     conn, collection, fid, expected_geometry, *, dataset="topology"
 ):
     sql = psycopg.sql.SQL(
-        'select ST_Equals("geometry", ST_SetSRID(ST_GeomFromGeoJSON(%s), 4326)) '
+        # Derived surfaces store their footprint in the "area" geometry.
+        'select ST_Equals("area", ST_SetSRID(ST_GeomFromGeoJSON(%s), 4326)) '
         'from {}.{} where "id" = %s::uuid'
     ).format(
         psycopg.sql.Identifier(dataset),
@@ -507,8 +508,8 @@ def _stored_geometry_equals(
 
 def _stored_geometry_meta(conn, collection, fid, *, dataset="topology"):
     sql = psycopg.sql.SQL(
-        'select ST_AsGeoJSON("geometry")::jsonb, GeometryType("geometry"), '
-        'ST_NumGeometries("geometry") from {}.{} where "id" = %s::uuid'
+        'select ST_AsGeoJSON("area")::jsonb, GeometryType("area"), '
+        'ST_NumGeometries("area") from {}.{} where "id" = %s::uuid'
     ).format(
         psycopg.sql.Identifier(dataset),
         psycopg.sql.Identifier(collection),
@@ -690,11 +691,11 @@ def _surface2_props(*outer_lokalids: str) -> dict:
 def _surface_case_with_three_way_alternative() -> dict:
     raw = _case_raw()
     surface = next(coll for coll in raw["collections"] if coll["name"] == "surface")
-    surface["geometry"]["derived"]["one_of"] = [
+    surface["geometries"][0]["derived"]["one_of"] = [
         [
-            "boundedByOuter",
-            "boundedByShared",
-            {"name": "boundedByConditional", "when": "is_bounding"},
+            {"name": "boundedByOuter", "geometry": "line"},
+            {"name": "boundedByShared", "geometry": "line"},
+            {"name": "boundedByConditional", "geometry": "line", "when": "is_bounding"},
         ]
     ]
     return raw
@@ -2333,19 +2334,13 @@ FOOTPRINT_GEOMETRY_SUCCESS_CASE_BUILDERS = [
 # Tests
 
 
-def test_no_link_properties_collection_generates_unchanged_sql():
+def test_no_link_properties_collection_generates_unchanged_sql(simple_dataset):
     """A collection with no declared link properties must generate the same
     SQL as before this slice: no _elem variable, no association reference.
     """
     from geocomponents.schema.functions import _fn_create, _fn_delete, _fn_update
 
-    raw = {
-        "name": "x",
-        "srid": 4326,
-        "collections": [{"name": "c", "geometry": {"type": "Point"}}],
-    }
-    plan = build_schema_plan(resolve_dataset(DatasetDef.model_validate(raw)))
-    coll = plan.collections[0]
+    coll = build_schema_plan(simple_dataset).collections[1]
     assert coll.roles == ()
 
     for op, fn in [
@@ -2514,7 +2509,7 @@ def test_create_with_two_links_reads_same_shape(topology_conn, borders):
     ]
 
 
-def test_create_no_oi_target_by_uuid(topology_conn, borders):
+def test_create_no_id_target_by_uuid(topology_conn, borders):
     """A target with no outward_identifier is linked by its row uuid ('id' key)."""
     report = _txn(
         topology_conn,

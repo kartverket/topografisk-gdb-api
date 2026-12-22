@@ -1,7 +1,10 @@
 """One easily-explainable end-to-end happy path.
 
-Description -> schema (via the `db` fixture: apply-schema) -> serve (gateway) ->
-HTTP CRUD roundtrip. If any seam is broken, this single readable test fails.
+Description -> schema -> serve (gateway) -> HTTP CRUD roundtrip. If any seam is
+broken, these readable tests fail.
+
+The module applies the simple fixture with a ``status`` codelist and
+server-managed ``identification.version`` and ``updated`` on ``with_id``.
 """
 
 from __future__ import annotations
@@ -9,360 +12,191 @@ from __future__ import annotations
 import json
 import uuid
 from http import HTTPStatus
+from urllib.parse import quote
 
 import psycopg
 import pytest
 from conftest import _schema_conn
+from fixtures.collection_cases import PLAIN, SIMPLE_DATASET, WITH_ID
+from fixtures.features import GEOM
+from fixtures.schema_examples import schema_example_description
+from fixtures.simple_description import expected_simple_description
 from starlette.testclient import TestClient
 
 from geocomponents.api.pygeoapi_provider import PygeoapiProvider
-from geocomponents.descriptions.models import (
-    ResolvedCollection,
-    ResolvedDataset,
-    ResolvedField,
-)
+from geocomponents.descriptions.loader import resolve_dataset
+from geocomponents.descriptions.models import DatasetDef
 from geocomponents.gateway.mounter import build_gateway
 from geocomponents.schema.build import build_schema_plan
 
-API = "/datasets/cadastre/ogc_api"
-BYGNING_API = "/datasets/bygning/ogc_api"
-# Bygning features below carry storage (EPSG:5972) coordinates.
-BYGNING_HEADERS = {
-    "content-type": "application/geo+json",
-    "content-crs": "<http://www.opengis.net/def/crs/EPSG/0/5972>",
-}
-PARCEL = {
+API = f"/datasets/{SIMPLE_DATASET}/ogc_api"
+PLAIN_ITEMS = f"{API}/collections/{quote(PLAIN)}/items"
+WITH_ID_ITEMS = f"{API}/collections/{WITH_ID}/items"
+GEOJSON = {"content-type": "application/geo+json"}
+FEATURE = {
     "type": "Feature",
-    "geometry": {
-        "type": "MultiPolygon",
-        "coordinates": [[[[10, 55], [10, 56], [11, 56], [11, 55], [10, 55]]]],
-    },
-    "properties": {"label": "integration"},
+    "geometry": GEOM["LineString"],
+    "properties": {"feltØ": "integration"},
 }
-# Self-intersecting (bowtie) polygon — ST_IsValid returns false.
-_INVALID_GEOM = {
-    "type": "MultiPolygon",
-    "coordinates": [[[[0, 0], [1, 1], [0, 1], [1, 0], [0, 0]]]],
-}
+# A self-crossing line is not simple, so the database rejects it.
+_INVALID_GEOM = {"type": "LineString", "coordinates": [[0, 0], [1, 1], [0, 1], [1, 0]]}
 
-BYGNING = {
-    "id": str(uuid.UUID(int=0xBB1)),
-    "type": "Feature",
-    "geometry": {
-        "type": "MultiLineString",
-        "coordinates": [
-            [
-                [522867.9097999996, 6857053.890000001, 302.19],
-                [522874.4998000003, 6857056.890000001, 301.94],
-                [522873.3398000002, 6857054.789999999, 301.81],
-                [522868.7898000004, 6857052.760000002, 301.85],
-                [522869.0697999997, 6857053.280000001, 301.85],
-                [522867.9097999996, 6857053.890000001, 302.19],
-            ]
-        ],
-    },
-    "properties": {
-        "lokalid": "building-integration-1",
-        "identifikasjon_navnerom": "http://data.geonorge.no/SFKB/FKB-Bygning/so",
-        "oppdateringsdato": "2026-08-07T12:00:00Z",
-        "datafangstdato": "2026-08-07T12:00:00Z",
-        "objtype": "BygningBru",
-    },
-}
 
-BYGNING_OMRADE = {
-    "id": str(uuid.UUID(int=0xBB2)),
-    "type": "Feature",
-    "geometry": {
-        "type": "MultiPolygon",
-        "coordinates": [
-            [
-                [
-                    [529540.2541, 6853079.3009, 495.652],
-                    [529544.7306, 6853080.6285, 495.652],
-                    [529546.4499, 6853074.8313, 495.652],
-                    [529541.9734, 6853073.5036, 495.652],
-                    [529540.2541, 6853079.3009, 495.652],
-                ]
-            ]
-        ],
-    },
-    "properties": {
-        "lokalid": "building-area-integration-1",
-        "identifikasjon_navnerom": "http://data.geonorge.no/SFKB/FKB-Bygning/so",
-        "oppdateringsdato": "2026-08-07T12:00:00Z",
-        "datafangstdato": "2026-08-07T12:00:00Z",
-        "objtype": "AnnenBygning",
-    },
-}
-
-BYGNING_SENTERLINJE = {
-    "id": str(uuid.UUID(int=0xBB3)),
-    "type": "Feature",
-    "geometry": {
-        "type": "MultiLineString",
-        "coordinates": [
-            [
-                [517473.8998, 6846070.51, 450.46],
-                [517471.5698, 6846072.11, 450.56],
-            ]
-        ],
-    },
-    "properties": {
-        "lokalid": "building-centreline-integration-1",
-        "identifikasjon_navnerom": "http://data.geonorge.no/SFKB/FKB-Bygning/so",
-        "oppdateringsdato": "2026-08-07T12:00:00Z",
-        "datafangstdato": "2026-08-07T12:00:00Z",
-        "objtype": "Hjelpelinje3D",
-        "tredniva": "2",
-    },
-}
-
-BYGNING_POSISJON = {
-    "id": str(uuid.UUID(int=0xBB4)),
-    "type": "Feature",
-    "geometry": {
-        "type": "Point",
-        "coordinates": [529542.1498, 6853063.56, -99999.0],
-    },
-    "properties": {
-        "lokalid": "building-position-integration-1",
-        "identifikasjon_navnerom": "http://data.geonorge.no/SFKB/FKB-Bygning/so",
-        "oppdateringsdato": "2026-08-07T12:00:00Z",
-        "datafangstdato": "2026-08-07T12:00:00Z",
-        "objtype": "Bygning",
-        "medium": "X",
-        "bygningsnummer": 301583667,
-        "bygningstype": 241,
-        "bygningsstatus": "IG",
-        "kommunenummer": "3437",
-    },
-}
-# --------------------------------------------------------------------------
-# Dummy dataset for outward_identifier tests
-# --------------------------------------------------------------------------
-
-_IDENT_DATASET = ResolvedDataset(
-    name="test_ident",
-    title="Test Identifikasjon",
-    description="",
-    srid=4326,
-    collections=(
-        ResolvedCollection(
-            name="line",
-            title="Line",
-            description="",
-            feature_model="simple",
-            geometry_type="LineString",
-            fields=(
-                ResolvedField(
-                    "identifikasjon",
-                    "jsonb",
-                    required=True,
-                    sub_fields=(
-                        ResolvedField("lokalid", "text", required=True),
-                        ResolvedField("navnerom", "text", required=True),
-                        ResolvedField("versjonid", "text"),
-                    ),
-                ),
-                ResolvedField("oppdateringsdato", "timestamptz", required=True),
-            ),
-            relationships=(),
-            outward_identifier_path="identifikasjon.lokalid",
-            server_managed_paths={
-                "identifikasjon.versjonid": "timestamp_iso",
-                "oppdateringsdato": "timestamp_iso",
-            },
-        ),
-    ),
-)
-
-_IDENT_API = "/datasets/test_ident/ogc_api"
-_IDENT_GEOM = {"type": "LineString", "coordinates": [[10, 55], [11, 56]]}
+def _description() -> dict:
+    description = schema_example_description(expected_simple_description())
+    with_id = description["collections"][0]
+    with_id["fields"][1]["fields"].append({"name": "version", "type": "string"})
+    with_id["fields"].append({"name": "updated", "type": "timestamp", "required": True})
+    with_id["server_managed"] = {
+        "identification.version": "timestamp_iso",
+        "updated": "timestamp_iso",
+    }
+    return description
 
 
 @pytest.fixture(scope="module")
-def ident_client(db):
-    with _schema_conn(db, build_schema_plan(_IDENT_DATASET)):
+def client(db):
+    dataset = resolve_dataset(DatasetDef.model_validate(_description()))
+    with _schema_conn(db, build_schema_plan(dataset)):
         yield TestClient(
             build_gateway(
-                [_IDENT_DATASET],
-                PygeoapiProvider(dsn=db),
-                base_url="http://localhost:8000",
+                [dataset], PygeoapiProvider(dsn=db), base_url="http://localhost:8000"
             )
         )
 
 
-def test_description_to_api_crud_roundtrip(db, datasets):
-    client = TestClient(
-        build_gateway(
-            datasets, PygeoapiProvider(dsn=db), base_url="http://localhost:8000"
-        )
-    )
+def _post(client, url, feature):
+    return client.post(url, content=json.dumps(feature), headers=GEOJSON)
 
+
+def test_description_to_api_crud_roundtrip(client):
     # 1. the dataset is discoverable
-    assert "cadastre" in {d["id"] for d in client.get("/datasets").json()["datasets"]}
+    datasets = client.get("/datasets").json()["datasets"]
+    assert SIMPLE_DATASET in {d["id"] for d in datasets}
 
-    # 2. create a parcel
-    r = client.post(
-        f"{API}/collections/parcels/items",
-        content=json.dumps(PARCEL),
-        headers={"content-type": "application/geo+json"},
-    )
+    # 2. create a feature
+    r = _post(client, PLAIN_ITEMS, FEATURE)
     assert r.status_code == HTTPStatus.CREATED
     fid = r.headers["Location"].rstrip("/").split("/")[-1]
 
     # 3. read it back
-    assert (
-        client.get(f"{API}/collections/parcels/items/{fid}?f=json").json()["id"] == fid
-    )
+    assert client.get(f"{PLAIN_ITEMS}/{fid}?f=json").json()["id"] == fid
 
     # 4. partial update
     client.patch(
-        f"{API}/collections/parcels/items/{fid}",
-        content=json.dumps({"properties": {"label": "updated"}}),
-        headers={"content-type": "application/geo+json"},
+        f"{PLAIN_ITEMS}/{fid}",
+        content=json.dumps({"properties": {"feltØ": "updated"}}),
+        headers=GEOJSON,
     )
 
     # 5. it appears in the collection with the new value
-    feats = client.get(f"{API}/collections/parcels/items?f=json").json()["features"]
+    feats = client.get(f"{PLAIN_ITEMS}?f=json").json()["features"]
     match = next(f for f in feats if f["id"] == fid)
-    assert match["properties"]["label"] == "updated"
+    assert match["properties"]["feltØ"] == "updated"
 
     # 6. delete -> gone
-    assert (
-        client.delete(f"{API}/collections/parcels/items/{fid}").status_code
-        == HTTPStatus.OK
-    )
-    assert (
-        client.get(f"{API}/collections/parcels/items/{fid}?f=json").status_code
-        == HTTPStatus.NOT_FOUND
-    )
+    assert client.delete(f"{PLAIN_ITEMS}/{fid}").status_code == HTTPStatus.OK
+    assert client.get(f"{PLAIN_ITEMS}/{fid}?f=json").status_code == HTTPStatus.NOT_FOUND
 
 
-def _client(db, datasets):
-    return TestClient(
-        build_gateway(
-            datasets, PygeoapiProvider(dsn=db), base_url="http://localhost:8000"
-        )
-    )
-
-
-def test_create_with_invalid_codelist_value_returns_422(db, datasets):
-    """Pre-code suspect (end-to-end): a codelist violation in the write function
-    must surface as HTTP 422, not 500, via the P0001 → ProviderValidationError path."""
-    feature = {
-        **PARCEL,
-        "properties": {**PARCEL["properties"], "status": "not_a_real_status"},
-    }
-    r = _client(db, datasets).post(
-        f"{API}/collections/parcels/items",
-        content=json.dumps(feature),
-        headers={"content-type": "application/geo+json"},
-    )
-    assert r.status_code == HTTPStatus.UNPROCESSABLE_ENTITY
-
-
-def test_create_with_invalid_geometry_returns_422(db, datasets):
-    """Pre-code suspect (end-to-end): a geometry that fails ST_IsValid must
-    surface as HTTP 422 via the P0001 → ProviderValidationError path."""
-    feature = {**PARCEL, "geometry": _INVALID_GEOM}
-    r = _client(db, datasets).post(
-        f"{API}/collections/parcels/items",
-        content=json.dumps(feature),
-        headers={"content-type": "application/geo+json"},
-    )
-    assert r.status_code == HTTPStatus.UNPROCESSABLE_ENTITY
-
-
-# --------------------------------------------------------------------------
-# outward_identifier: strip on write, inject on read
-# --------------------------------------------------------------------------
-
-
-def test_client_uuid_lokalid_becomes_row_id_and_versjonid_is_server_managed(
-    ident_client,
-):
-    """The client's UUID lokalid becomes the row id; versjonid is server-managed."""
-    lok = str(uuid.uuid4())
+def test_create_with_invalid_codelist_value_returns_422(client):
+    """A codelist violation in the write function surfaces as HTTP 422, not 500,
+    via the P0001 -> ProviderValidationError path."""
     feature = {
         "type": "Feature",
-        "geometry": _IDENT_GEOM,
+        "geometry": GEOM["LineString"],
         "properties": {
-            "identifikasjon": {
-                "lokalid": lok,
-                "navnerom": "http://example.com",
-                "versjonid": "client-supplied-version",
+            "identification": {"namespace": "http://example.com"},
+            "status": "not_a_real_status",
+        },
+    }
+    r = _post(client, WITH_ID_ITEMS, feature)
+    assert r.status_code == HTTPStatus.UNPROCESSABLE_ENTITY
+
+
+def test_create_with_invalid_geometry_returns_422(client):
+    """A geometry the database rejects surfaces as HTTP 422 via the
+    P0001 -> ProviderValidationError path."""
+    r = _post(client, PLAIN_ITEMS, {**FEATURE, "geometry": _INVALID_GEOM})
+    assert r.status_code == HTTPStatus.UNPROCESSABLE_ENTITY
+
+
+# --------------------------------------------------------------------------
+# id path: strip on write, inject on read
+# --------------------------------------------------------------------------
+
+
+def test_client_uuid_id_path_becomes_row_id_and_version_is_server_managed(client):
+    """The client's UUID testid becomes the row id; version is server-managed."""
+    testid = str(uuid.uuid4())
+    feature = {
+        "type": "Feature",
+        "geometry": GEOM["LineString"],
+        "properties": {
+            "identification": {
+                "testid": testid,
+                "namespace": "http://example.com",
+                "version": "client-supplied-version",
             }
         },
     }
-    r = ident_client.post(
-        f"{_IDENT_API}/collections/line/items",
-        content=json.dumps(feature),
-        headers={"content-type": "application/geo+json"},
-    )
+    r = _post(client, WITH_ID_ITEMS, feature)
     assert r.status_code == HTTPStatus.CREATED
     fid = r.headers["Location"].rstrip("/").split("/")[-1]
 
-    assert fid == lok  # row id equals the client's lokalid
+    assert fid == testid
 
-    got = ident_client.get(f"{_IDENT_API}/collections/line/items/{fid}?f=json").json()
-    ident = got["properties"]["identifikasjon"]
-    assert ident["lokalid"] == lok  # projected from row id
-    assert ident["versjonid"] != "client-supplied-version"  # server timestamp
+    got = client.get(f"{WITH_ID_ITEMS}/{fid}?f=json").json()
+    identification = got["properties"]["identification"]
+    assert identification["testid"] == testid  # projected from row id
+    assert identification["version"] != "client-supplied-version"  # server timestamp
 
 
-@pytest.mark.usefixtures("ident_client")
-def test_logical_schema_gives_outward_identifier_the_id_role(db):
+@pytest.mark.usefixtures("client")
+def test_logical_schema_gives_id_path_the_id_role(db):
     with psycopg.connect(db, autocommit=True) as conn:
-        schema = conn.execute("select ogc.schema('test_ident', 'line')").fetchone()[0]
+        schema = conn.execute(
+            "select ogc.schema(%s, %s)", (SIMPLE_DATASET, WITH_ID)
+        ).fetchone()[0]
     assert schema == {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "type": "object",
         "properties": {
-            "geometry": {
+            "line": {
                 "format": "geometry-linestring",
                 "x-ogc-role": "primary-geometry",
             },
-            "identifikasjon": {
+            "label": {"type": "string", "maxLength": 4},
+            "identification": {
                 "type": "object",
                 "properties": {
-                    "lokalid": {"type": "string", "format": "uuid", "x-ogc-role": "id"},
-                    "navnerom": {"type": "string"},
-                    "versjonid": {"type": "string", "readOnly": True},
+                    "testid": {"type": "string", "format": "uuid", "x-ogc-role": "id"},
+                    "namespace": {"type": "string"},
+                    "version": {"type": "string", "readOnly": True},
                 },
                 "additionalProperties": False,
-                "required": ["navnerom"],
+                "required": ["namespace"],
             },
-            "oppdateringsdato": {
-                "type": "string",
-                "format": "date-time",
-                "readOnly": True,
-            },
+            "status": {"type": "string", "enum": ["active", "retired"]},
+            "updated": {"type": "string", "format": "date-time", "readOnly": True},
         },
-        "required": ["geometry", "identifikasjon"],
+        "required": ["identification", "line"],
     }
 
 
-def test_outward_identifier_injects_lokalid_and_versjonid_when_absent(ident_client):
-    """When lokalid and versjonid are absent from the request, lokalid is
-    injected from the row UUID and versjonid from the server clock on read."""
+def test_id_path_and_version_are_injected_when_absent(client):
+    """When testid and version are absent from the request, testid is injected
+    from the row UUID and version from the server clock on read."""
     feature = {
         "type": "Feature",
-        "geometry": _IDENT_GEOM,
-        "properties": {
-            "identifikasjon": {"navnerom": "http://example.com"},
-        },
+        "geometry": GEOM["LineString"],
+        "properties": {"identification": {"namespace": "http://example.com"}},
     }
-    r = ident_client.post(
-        f"{_IDENT_API}/collections/line/items",
-        content=json.dumps(feature),
-        headers={"content-type": "application/geo+json"},
-    )
+    r = _post(client, WITH_ID_ITEMS, feature)
     assert r.status_code == HTTPStatus.CREATED
     fid = r.headers["Location"].rstrip("/").split("/")[-1]
 
-    got = ident_client.get(f"{_IDENT_API}/collections/line/items/{fid}?f=json").json()
-    ident = got["properties"]["identifikasjon"]
-    assert ident["lokalid"] == fid  # row UUID injected
-    assert "versjonid" in ident  # server timestamp injected
+    got = client.get(f"{WITH_ID_ITEMS}/{fid}?f=json").json()
+    identification = got["properties"]["identification"]
+    assert identification["testid"] == fid  # row UUID injected
+    assert "version" in identification  # server timestamp injected

@@ -14,8 +14,13 @@ from uuid import UUID, uuid4
 
 import psycopg
 import pytest
-from fixtures.collection_cases import COLLECTION_CASES, CollectionCase
-from fixtures.features import _sample_feature
+from fixtures.collection_cases import (
+    COLLECTION_CASES,
+    PLAIN,
+    SIMPLE_DATASET,
+    CollectionCase,
+)
+from fixtures.features import sample_feature
 from fixtures.transaction_cases import (
     MALFORMED_DOCUMENT_CASES,
     REJECTION_CASES,
@@ -24,7 +29,7 @@ from fixtures.transaction_cases import (
 
 
 @dataclass(frozen=True)
-class _MixedParcelSetup:
+class _MixedSetup:
     before: dict[UUID, dict]
     document: dict
     failing_item: dict
@@ -36,7 +41,8 @@ class _MixedParcelSetup:
 
 
 def _malformed_geometry(coll):
-    return {"type": coll.geometry_type, "coordinates": "nonsense"}
+    primary = coll.geometry(coll.primary_geometry)
+    return {"type": primary.geometry_type, "coordinates": "nonsense"}
 
 
 def _collection(datasets, dataset_name, collection_name):
@@ -177,12 +183,12 @@ def _successful_insert_items(coll, count):
         {
             "action": "insert",
             "collection": coll.name,
-            "feature": _sample_feature(
+            "feature": sample_feature(
                 coll,
                 fid=fid,
                 properties={
-                    "label": f"will-rollback-{index}",
-                    "area_m2": 140.0 + index,
+                    "feltØ": f"will-rollback-{index}",
+                    "egenskaper": {"verdiÅ": 140 + index},
                 },
             ),
         }
@@ -210,33 +216,37 @@ def _assert_rejection_case_item(item, case: RejectionCase):
     assert item["reason"]
 
 
-def _mixed_parcel_setup(cur, datasets):
-    coll = _collection(datasets, "cadastre", "parcels")
+def _mixed_setup(cur, datasets):
+    coll = _collection(datasets, SIMPLE_DATASET, PLAIN)
     update_id = _create(
         cur,
-        "cadastre",
-        "parcels",
-        _sample_feature(coll, properties={"label": "before-update", "area_m2": 10.0}),
+        SIMPLE_DATASET,
+        PLAIN,
+        sample_feature(
+            coll, properties={"feltØ": "before-update", "egenskaper": {"verdiÅ": 10}}
+        ),
     )
     replace_id = _create(
         cur,
-        "cadastre",
-        "parcels",
-        _sample_feature(
+        SIMPLE_DATASET,
+        PLAIN,
+        sample_feature(
             coll,
-            properties={"label": "before-replace", "status": "active", "area_m2": 20.0},
+            properties={"feltØ": "before-replace", "egenskaper": {"verdiÅ": 20}},
         ),
     )
     delete_id = _create(
         cur,
-        "cadastre",
-        "parcels",
-        _sample_feature(coll, properties={"label": "before-delete", "area_m2": 30.0}),
+        SIMPLE_DATASET,
+        PLAIN,
+        sample_feature(
+            coll, properties={"feltØ": "before-delete", "egenskaper": {"verdiÅ": 30}}
+        ),
     )
     before = {
-        update_id: _item(cur, "cadastre", "parcels", update_id),
-        replace_id: _item(cur, "cadastre", "parcels", replace_id),
-        delete_id: _item(cur, "cadastre", "parcels", delete_id),
+        update_id: _item(cur, SIMPLE_DATASET, PLAIN, update_id),
+        replace_id: _item(cur, SIMPLE_DATASET, PLAIN, replace_id),
+        delete_id: _item(cur, SIMPLE_DATASET, PLAIN, delete_id),
     }
     insert_id = uuid4()
     rejected_id = uuid4()
@@ -245,50 +255,49 @@ def _mixed_parcel_setup(cur, datasets):
         "transaction": [
             {
                 "action": "insert",
-                "collection": "parcels",
-                "feature": _sample_feature(
+                "collection": PLAIN,
+                "feature": sample_feature(
                     coll,
                     fid=insert_id,
-                    properties={"label": "inserted", "area_m2": 40.0},
+                    properties={"feltØ": "inserted", "egenskaper": {"verdiÅ": 40}},
                 ),
             },
             {
                 "action": "update",
-                "collection": "parcels",
+                "collection": PLAIN,
                 "id": str(update_id),
-                "feature": {"properties": {"label": "after-update"}},
+                "feature": {"properties": {"feltØ": "after-update"}},
             },
             {
                 "action": "replace",
-                "collection": "parcels",
+                "collection": PLAIN,
                 "id": str(replace_id),
-                "feature": _sample_feature(
+                "feature": sample_feature(
                     coll,
                     properties={
-                        "label": "after-replace",
-                        "status": "retired",
-                        "area_m2": 50.0,
+                        "feltØ": "after-replace",
+                        "egenskaper": {"verdiÅ": 50},
                     },
                 ),
             },
             {
                 "action": "delete",
-                "collection": "parcels",
+                "collection": PLAIN,
                 "id": str(delete_id),
             },
         ],
     }
     failing_item = {
         "action": "insert",
-        "collection": "parcels",
-        "feature": _sample_feature(
+        "collection": PLAIN,
+        "feature": sample_feature(
             coll,
             fid=rejected_id,
             geometry=_malformed_geometry(coll),
-            properties={"label": "bad-geometry", "area_m2": 60.0},
+            properties={"feltØ": "bad-geometry", "egenskaper": {"verdiÅ": 60}},
         ),
     }
-    return _MixedParcelSetup(
+    return _MixedSetup(
         before=before,
         document=document,
         failing_item=failing_item,
@@ -303,14 +312,14 @@ def _mixed_parcel_setup(cur, datasets):
 def test_transaction_mixed_verbs_failure_rolls_back_and_report_matches_state(
     datasets, conn
 ):
-    coll = _collection(datasets, "cadastre", "parcels")
+    coll = _collection(datasets, SIMPLE_DATASET, PLAIN)
 
     with conn.cursor() as cur:
-        setup = _mixed_parcel_setup(cur, datasets)
+        setup = _mixed_setup(cur, datasets)
 
         report = _transaction(
             cur,
-            "cadastre",
+            SIMPLE_DATASET,
             {
                 **setup.document,
                 "transaction": [*setup.document["transaction"], setup.failing_item],
@@ -323,28 +332,28 @@ def test_transaction_mixed_verbs_failure_rolls_back_and_report_matches_state(
             {
                 "index": 4,
                 "action": "insert",
-                "collection": "parcels",
+                "collection": PLAIN,
                 "id": setup.rejected_id,
                 "sqlstate": "XX000",
             },
         )
 
-        assert _item(cur, "cadastre", "parcels", setup.insert_id) is None
+        assert _item(cur, SIMPLE_DATASET, PLAIN, setup.insert_id) is None
         for fid, original in setup.before.items():
-            assert _item(cur, "cadastre", "parcels", fid) == original
+            assert _item(cur, SIMPLE_DATASET, PLAIN, fid) == original
         for fid in (setup.update_id, setup.replace_id, setup.delete_id):
-            _remove_feature(cur, "cadastre", coll, fid)
+            _remove_feature(cur, SIMPLE_DATASET, coll, fid)
 
 
 def test_transaction_mixed_verbs_success_commits_and_report_matches_state(
     datasets, conn
 ):
-    coll = _collection(datasets, "cadastre", "parcels")
+    coll = _collection(datasets, SIMPLE_DATASET, PLAIN)
 
     with conn.cursor() as cur:
-        setup = _mixed_parcel_setup(cur, datasets)
+        setup = _mixed_setup(cur, datasets)
 
-        report = _transaction(cur, "cadastre", setup.document)
+        report = _transaction(cur, SIMPLE_DATASET, setup.document)
 
         _assert_report_shell(report, committed=True, item_count=4)
         _assert_committed_item(
@@ -352,7 +361,7 @@ def test_transaction_mixed_verbs_success_commits_and_report_matches_state(
             {
                 "index": 0,
                 "action": "insert",
-                "collection": "parcels",
+                "collection": PLAIN,
                 "id": setup.insert_id,
                 "status": "created",
             },
@@ -362,7 +371,7 @@ def test_transaction_mixed_verbs_success_commits_and_report_matches_state(
             {
                 "index": 1,
                 "action": "update",
-                "collection": "parcels",
+                "collection": PLAIN,
                 "id": setup.update_id,
                 "status": "updated",
             },
@@ -372,7 +381,7 @@ def test_transaction_mixed_verbs_success_commits_and_report_matches_state(
             {
                 "index": 2,
                 "action": "replace",
-                "collection": "parcels",
+                "collection": PLAIN,
                 "id": setup.replace_id,
                 "status": "updated",
             },
@@ -382,58 +391,63 @@ def test_transaction_mixed_verbs_success_commits_and_report_matches_state(
             {
                 "index": 3,
                 "action": "delete",
-                "collection": "parcels",
+                "collection": PLAIN,
                 "id": setup.delete_id,
                 "status": "deleted",
             },
         )
 
-        inserted = _item(cur, "cadastre", "parcels", setup.insert_id)
+        inserted = _item(cur, SIMPLE_DATASET, PLAIN, setup.insert_id)
         assert inserted is not None
         assert inserted["id"] == str(setup.insert_id)
-        assert inserted["properties"]["label"] == "inserted"
+        assert inserted["properties"]["feltØ"] == "inserted"
 
-        updated = _item(cur, "cadastre", "parcels", setup.update_id)
+        updated = _item(cur, SIMPLE_DATASET, PLAIN, setup.update_id)
         assert updated is not None
-        assert updated["properties"]["label"] == "after-update"
+        assert updated["properties"]["feltØ"] == "after-update"
 
-        replaced = _item(cur, "cadastre", "parcels", setup.replace_id)
+        replaced = _item(cur, SIMPLE_DATASET, PLAIN, setup.replace_id)
         assert replaced is not None
-        assert replaced["properties"]["label"] == "after-replace"
-        assert replaced["properties"]["status"] == "retired"
+        assert replaced["properties"]["feltØ"] == "after-replace"
+        assert replaced["properties"]["egenskaper"] == {"verdiÅ": 50}
 
-        assert _item(cur, "cadastre", "parcels", setup.delete_id) is None
+        assert _item(cur, SIMPLE_DATASET, PLAIN, setup.delete_id) is None
         for fid in (setup.insert_id, setup.update_id, setup.replace_id):
-            _remove_feature(cur, "cadastre", coll, fid)
+            _remove_feature(cur, SIMPLE_DATASET, coll, fid)
 
 
 def test_transaction_failure_rollback_stays_inside_savepoint_scope(
     datasets, conn_non_autocommit
 ):
-    coll = _collection(datasets, "cadastre", "parcels")
+    coll = _collection(datasets, SIMPLE_DATASET, PLAIN)
 
     with conn_non_autocommit.cursor() as cur:
         witness_id = _create(
             cur,
-            "cadastre",
-            "parcels",
-            _sample_feature(coll, properties={"label": "outer-write", "area_m2": 70.0}),
+            SIMPLE_DATASET,
+            PLAIN,
+            sample_feature(
+                coll, properties={"feltØ": "outer-write", "egenskaper": {"verdiÅ": 70}}
+            ),
         )
 
         report = _transaction(
             cur,
-            "cadastre",
+            SIMPLE_DATASET,
             {
                 "semantic": "atomic",
                 "transaction": [
                     {
                         "action": "insert",
-                        "collection": "parcels",
-                        "feature": _sample_feature(
+                        "collection": PLAIN,
+                        "feature": sample_feature(
                             coll,
                             fid=uuid4(),
                             geometry=_malformed_geometry(coll),
-                            properties={"label": "bad-geometry", "area_m2": 80.0},
+                            properties={
+                                "feltØ": "bad-geometry",
+                                "egenskaper": {"verdiÅ": 80},
+                            },
                         ),
                     }
                 ],
@@ -446,35 +460,38 @@ def test_transaction_failure_rollback_stays_inside_savepoint_scope(
             {
                 "index": 0,
                 "action": "insert",
-                "collection": "parcels",
+                "collection": PLAIN,
                 "id": report["items"][0]["id"],
                 "sqlstate": "XX000",
             },
         )
-        assert _item(cur, "cadastre", "parcels", witness_id) is not None
+        assert _item(cur, SIMPLE_DATASET, PLAIN, witness_id) is not None
 
 
 def test_transaction_failure_leaves_connection_usable_for_next_success(
     datasets, conn_non_autocommit
 ):
-    coll = _collection(datasets, "cadastre", "parcels")
+    coll = _collection(datasets, SIMPLE_DATASET, PLAIN)
     good_id = uuid4()
 
     with conn_non_autocommit.cursor() as cur:
         failed = _transaction(
             cur,
-            "cadastre",
+            SIMPLE_DATASET,
             {
                 "semantic": "atomic",
                 "transaction": [
                     {
                         "action": "insert",
-                        "collection": "parcels",
-                        "feature": _sample_feature(
+                        "collection": PLAIN,
+                        "feature": sample_feature(
                             coll,
                             fid=uuid4(),
                             geometry=_malformed_geometry(coll),
-                            properties={"label": "bad-geometry", "area_m2": 90.0},
+                            properties={
+                                "feltØ": "bad-geometry",
+                                "egenskaper": {"verdiÅ": 90},
+                            },
                         ),
                     }
                 ],
@@ -486,7 +503,7 @@ def test_transaction_failure_leaves_connection_usable_for_next_success(
             {
                 "index": 0,
                 "action": "insert",
-                "collection": "parcels",
+                "collection": PLAIN,
                 "id": failed["items"][0]["id"],
                 "sqlstate": "XX000",
             },
@@ -494,19 +511,19 @@ def test_transaction_failure_leaves_connection_usable_for_next_success(
 
         succeeded = _transaction(
             cur,
-            "cadastre",
+            SIMPLE_DATASET,
             {
                 "semantic": "atomic",
                 "transaction": [
                     {
                         "action": "insert",
-                        "collection": "parcels",
-                        "feature": _sample_feature(
+                        "collection": PLAIN,
+                        "feature": sample_feature(
                             coll,
                             fid=good_id,
                             properties={
-                                "label": "good-after-failure",
-                                "area_m2": 100.0,
+                                "feltØ": "good-after-failure",
+                                "egenskaper": {"verdiÅ": 100},
                             },
                         ),
                     }
@@ -520,39 +537,42 @@ def test_transaction_failure_leaves_connection_usable_for_next_success(
             {
                 "index": 0,
                 "action": "insert",
-                "collection": "parcels",
+                "collection": PLAIN,
                 "id": good_id,
                 "status": "created",
             },
         )
-        assert _item(cur, "cadastre", "parcels", good_id) is not None
+        assert _item(cur, SIMPLE_DATASET, PLAIN, good_id) is not None
 
 
 def test_transaction_items_see_earlier_document_effects_before_commit(datasets, conn):
-    coll = _collection(datasets, "cadastre", "parcels")
+    coll = _collection(datasets, SIMPLE_DATASET, PLAIN)
     shared_id = uuid4()
 
     with conn.cursor() as cur:
         report = _transaction(
             cur,
-            "cadastre",
+            SIMPLE_DATASET,
             {
                 "semantic": "atomic",
                 "transaction": [
                     {
                         "action": "insert",
-                        "collection": "parcels",
-                        "feature": _sample_feature(
+                        "collection": PLAIN,
+                        "feature": sample_feature(
                             coll,
                             fid=shared_id,
-                            properties={"label": "before-patch", "area_m2": 110.0},
+                            properties={
+                                "feltØ": "before-patch",
+                                "egenskaper": {"verdiÅ": 110},
+                            },
                         ),
                     },
                     {
                         "action": "update",
-                        "collection": "parcels",
+                        "collection": PLAIN,
                         "id": str(shared_id),
-                        "feature": {"properties": {"label": "after-patch"}},
+                        "feature": {"properties": {"feltØ": "after-patch"}},
                     },
                 ],
             },
@@ -564,7 +584,7 @@ def test_transaction_items_see_earlier_document_effects_before_commit(datasets, 
             {
                 "index": 0,
                 "action": "insert",
-                "collection": "parcels",
+                "collection": PLAIN,
                 "id": shared_id,
                 "status": "created",
             },
@@ -574,45 +594,56 @@ def test_transaction_items_see_earlier_document_effects_before_commit(datasets, 
             {
                 "index": 1,
                 "action": "update",
-                "collection": "parcels",
+                "collection": PLAIN,
                 "id": shared_id,
                 "status": "updated",
             },
         )
-        got = _item(cur, "cadastre", "parcels", shared_id)
+        got = _item(cur, SIMPLE_DATASET, PLAIN, shared_id)
         assert got is not None
-        assert got["properties"]["label"] == "after-patch"
-        _remove_feature(cur, "cadastre", coll, shared_id)
+        assert got["properties"]["feltØ"] == "after-patch"
+        _remove_feature(cur, SIMPLE_DATASET, coll, shared_id)
 
 
 def test_transaction_empty_document_commits_with_empty_items_and_no_state_change(
     datasets, conn
 ):
-    coll = _collection(datasets, "cadastre", "parcels")
+    coll = _collection(datasets, SIMPLE_DATASET, PLAIN)
 
     with conn.cursor() as cur:
         witness_id = _create(
             cur,
-            "cadastre",
-            "parcels",
-            _sample_feature(coll, properties={"label": "witness", "area_m2": 120.0}),
+            SIMPLE_DATASET,
+            PLAIN,
+            sample_feature(
+                coll, properties={"feltØ": "witness", "egenskaper": {"verdiÅ": 120}}
+            ),
         )
-        before = _item(cur, "cadastre", "parcels", witness_id)
+        before = _item(cur, SIMPLE_DATASET, PLAIN, witness_id)
 
         report = _transaction(
-            cur, "cadastre", {"semantic": "atomic", "transaction": []}
+            cur, SIMPLE_DATASET, {"semantic": "atomic", "transaction": []}
         )
 
         _assert_report_shell(report, committed=True, item_count=0)
         assert report["items"] == []
-        assert _item(cur, "cadastre", "parcels", witness_id) == before
-        _remove_feature(cur, "cadastre", coll, witness_id)
+        assert _item(cur, SIMPLE_DATASET, PLAIN, witness_id) == before
+        _remove_feature(cur, SIMPLE_DATASET, coll, witness_id)
+
+
+# Footprint and bounds rules need related features, so one insert cannot pass them.
+_STANDALONE_CASES = [
+    case
+    for case in COLLECTION_CASES
+    if case.collection.bounds is None
+    and all(g.derived is None for g in case.collection.geometries)
+]
 
 
 @pytest.mark.parametrize(
-    "case", COLLECTION_CASES, ids=[case.id for case in COLLECTION_CASES]
+    "case", _STANDALONE_CASES, ids=[case.id for case in _STANDALONE_CASES]
 )
-def test_transaction_reachability_insert_works_for_every_collection(
+def test_transaction_reachability_insert_works_for_every_standalone_collection(
     case: CollectionCase, conn
 ):
     with conn.cursor() as cur:
@@ -627,7 +658,7 @@ def test_transaction_reachability_insert_works_for_every_collection(
                     {
                         "action": "insert",
                         "collection": coll.name,
-                        "feature": _sample_feature(coll, fid=fid),
+                        "feature": sample_feature(coll, fid=fid),
                     }
                 ],
             },
@@ -653,23 +684,22 @@ def test_transaction_reachability_insert_works_for_every_collection(
 def test_transaction_topology_insert_succeeds_while_feature_create_is_refused(
     datasets, conn
 ):
-    coll = _collection(datasets, "cadastre", "blocks")
+    coll = _collection(datasets, "topology", "NotatÅ")
     fid = uuid4()
 
     with conn.cursor() as cur:
         report = _transaction(
             cur,
-            "cadastre",
+            "topology",
             {
                 "semantic": "atomic",
                 "transaction": [
                     {
                         "action": "insert",
-                        "collection": "blocks",
-                        "feature": _sample_feature(
+                        "collection": "NotatÅ",
+                        "feature": sample_feature(
                             coll,
                             fid=fid,
-                            properties={"code": "B-1"},
                         ),
                     }
                 ],
@@ -682,20 +712,20 @@ def test_transaction_topology_insert_succeeds_while_feature_create_is_refused(
             {
                 "index": 0,
                 "action": "insert",
-                "collection": "blocks",
+                "collection": "NotatÅ",
                 "id": fid,
                 "status": "created",
             },
         )
-        assert _item(cur, "cadastre", "blocks", fid) is not None
-        _remove_feature(cur, "cadastre", coll, fid)
+        assert _item(cur, "topology", "NotatÅ", fid) is not None
+        _remove_feature(cur, "topology", coll, fid)
 
         try:
             _create(
                 cur,
-                "cadastre",
-                "blocks",
-                _sample_feature(coll, properties={"code": "B-2"}),
+                "topology",
+                "NotatÅ",
+                sample_feature(coll),
             )
         except psycopg.Error:
             pass
@@ -711,7 +741,7 @@ def test_transaction_topology_insert_succeeds_while_feature_create_is_refused(
 def test_transaction_rejected_item_after_success_reports_only_the_failure(
     datasets, conn, case: RejectionCase
 ):
-    coll = _collection(datasets, "cadastre", "parcels")
+    coll = _collection(datasets, SIMPLE_DATASET, PLAIN)
 
     with conn.cursor() as cur:
         inserted_ids, inserted_items = _successful_insert_items(
@@ -719,7 +749,7 @@ def test_transaction_rejected_item_after_success_reports_only_the_failure(
         )
         report = _transaction(
             cur,
-            "cadastre",
+            SIMPLE_DATASET,
             {
                 "semantic": "atomic",
                 "transaction": [*inserted_items, case.failing_item],
@@ -729,7 +759,7 @@ def test_transaction_rejected_item_after_success_reports_only_the_failure(
         _assert_report_shell(report, committed=False, item_count=1)
         _assert_rejection_case_item(report["items"][0], case)
         for inserted_id in inserted_ids:
-            assert _item(cur, "cadastre", "parcels", inserted_id) is None
+            assert _item(cur, SIMPLE_DATASET, PLAIN, inserted_id) is None
 
 
 @pytest.mark.parametrize(
@@ -739,6 +769,6 @@ def test_transaction_rejected_item_after_success_reports_only_the_failure(
 )
 def test_transaction_malformed_document_is_rejected_before_any_item(conn, case):
     with conn.cursor() as cur:
-        report = _transaction(cur, "cadastre", case.document)
+        report = _transaction(cur, SIMPLE_DATASET, case.document)
 
         _assert_document_level_rejection(report)

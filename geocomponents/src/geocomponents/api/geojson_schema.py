@@ -36,6 +36,10 @@ _GEOMETRY_TYPES = {
 }
 
 
+def _is_spatial(spec: dict) -> bool:
+    return spec.get("format", "").startswith("geometry-") and "type" not in spec
+
+
 def primary_geometry(schema: dict) -> tuple[str, str]:
     name, spec = next(
         (name, spec)
@@ -46,7 +50,7 @@ def primary_geometry(schema: dict) -> tuple[str, str]:
 
 
 def _id_property(properties: dict) -> dict | None:
-    """The id-role property; nested under an outward identifier."""
+    """The id-role property, which may be nested under an object."""
     for spec in properties.values():
         if spec.get("x-ogc-role") == "id":
             return spec
@@ -70,25 +74,34 @@ def _geometry_schema(geometry_type: str) -> dict:
     }
 
 
+def _geojson_geometry(spec: dict) -> dict:
+    """A logical spatial property as a GeoJSON geometry schema."""
+    geometry = _geometry_schema(
+        _GEOMETRY_TYPES[spec["format"].removeprefix("geometry-")]
+    )
+    if spec.get("readOnly"):
+        geometry["readOnly"] = True
+    return geometry
+
+
 def _feature_properties(logical_schema: dict) -> dict:
+    """The members of ``properties``: everything but the row id and primary geometry."""
     geometry_name, _geometry_type = primary_geometry(logical_schema)
     return {
-        name: spec
+        name: _geojson_geometry(spec) if _is_spatial(spec) else deepcopy(spec)
         for name, spec in logical_schema["properties"].items()
-        if name != geometry_name and spec.get("x-ogc-role") != "id"
+        if name not in {geometry_name, "id"}
     }
 
 
 def geojson_feature_schema(logical_schema: dict) -> dict:
-    geometry_name, geometry_type = primary_geometry(logical_schema)
+    geometry_name, _geometry_type = primary_geometry(logical_schema)
     # Copied so the served logical and GeoJSON schemas share no mutable specs.
-    field_defs = deepcopy(_feature_properties(logical_schema))
+    field_defs = _feature_properties(logical_schema)
     required = logical_schema.get("required", [])
-    geometry = _geometry_schema(geometry_type)
+    geometry = _geojson_geometry(logical_schema["properties"][geometry_name])
     feature_id = dict(_id_property(logical_schema["properties"]))
     feature_id.pop("x-ogc-role")
-    if logical_schema["properties"][geometry_name].get("readOnly"):
-        geometry["readOnly"] = True
     return {
         "type": "object",
         "required": [

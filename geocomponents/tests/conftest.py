@@ -45,34 +45,52 @@ def _test_dsn() -> str:
     return database_dsn() if "DB_HOST" in os.environ else _COMPOSE_DSN
 
 
+def _apply(conn: psycopg.Connection, plan, *, with_functions: bool = True) -> None:
+    """Replace the plan's schema; ``apply_tables`` and ``apply_functions`` commit."""
+    conn.autocommit = False
+    with conn.transaction():
+        conn.execute(
+            psycopg.sql.SQL("drop schema if exists {} cascade").format(
+                psycopg.sql.Identifier(plan.schema_name)
+            )
+        )
+    postgis.apply_tables(conn, plan)
+    if with_functions:
+        functions.apply_functions(conn, plan)
+    conn.autocommit = True
+
+
 @contextmanager
 def _schema_conn(
     db: str, plan, *, with_functions: bool = True, drop_on_exit: bool = True
 ):
-    """Drop schema, apply plan, yield an autocommit connection; optionally drop on exit."""
+    """Apply *plan* in place of its schema and yield an autocommit connection.
+
+    On exit the schema is dropped, or restored to the shared fixture dataset of
+    the same name so later modules still find it.
+    """
     if with_functions:
         functions.function_statements(plan)
-    conn = psycopg.connect(db, autocommit=False)
+    conn = psycopg.connect(db)
     try:
-        with conn.transaction():
-            conn.execute(
-                psycopg.sql.SQL("drop schema if exists {} cascade").format(
-                    psycopg.sql.Identifier(plan.schema_name)
-                )
-            )
-        postgis.apply_tables(conn, plan)
-        if with_functions:
-            functions.apply_functions(conn, plan)
-        conn.autocommit = True
+        _apply(conn, plan, with_functions=with_functions)
         yield conn
     finally:
         if not conn.closed:
             if drop_on_exit:
-                conn.execute(
-                    psycopg.sql.SQL("drop schema if exists {} cascade").format(
-                        psycopg.sql.Identifier(plan.schema_name)
-                    )
+                shared = next(
+                    (d for d in resolved_datasets() if d.name == plan.schema_name),
+                    None,
                 )
+                if shared is None:
+                    conn.autocommit = True
+                    conn.execute(
+                        psycopg.sql.SQL("drop schema if exists {} cascade").format(
+                            psycopg.sql.Identifier(plan.schema_name)
+                        )
+                    )
+                else:
+                    _apply(conn, build_schema_plan(shared))
             conn.close()
 
 

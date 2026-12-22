@@ -5,13 +5,13 @@ from __future__ import annotations
 from dataclasses import dataclass
 from uuid import uuid4
 
-from fixtures.collection_cases import COLLECTION_CASES
-from fixtures.features import _sample_feature
+from fixtures.collection_cases import COLLECTION_CASES, PLAIN, SIMPLE_DATASET
+from fixtures.features import sample_feature
 
-PARCELS = next(
+PLAIN_COLLECTION = next(
     case.collection
     for case in COLLECTION_CASES
-    if case.dataset == "cadastre" and case.collection.name == "parcels"
+    if case.dataset == SIMPLE_DATASET and case.collection.name == PLAIN
 )
 
 
@@ -42,20 +42,20 @@ REJECTION_CASES = [
     RejectionCase(
         "missing-action-key-after-success",
         1,
-        {"collection": "parcels"},
-        RejectedItem(1, None, "parcels", True, "P0001"),
+        {"collection": PLAIN},
+        RejectedItem(1, None, PLAIN, True, "P0001"),
     ),
     RejectionCase(
         "null-action-after-success",
         1,
-        {"action": None, "collection": "parcels"},
-        RejectedItem(1, None, "parcels", True, "P0001"),
+        {"action": None, "collection": PLAIN},
+        RejectedItem(1, None, PLAIN, True, "P0001"),
     ),
     RejectionCase(
         "unknown-verb-after-success",
         1,
-        {"action": "bogus", "collection": "parcels"},
-        RejectedItem(1, "bogus", "parcels", True, "P0001"),
+        {"action": "bogus", "collection": PLAIN},
+        RejectedItem(1, "bogus", PLAIN, True, "P0001"),
     ),
     RejectionCase(
         "unknown-collection-after-success",
@@ -63,10 +63,13 @@ REJECTION_CASES = [
         {
             "action": "insert",
             "collection": "bogus-collection",
-            "feature": _sample_feature(
-                PARCELS,
+            "feature": sample_feature(
+                PLAIN_COLLECTION,
                 fid=uuid4(),
-                properties={"label": "unknown-collection", "area_m2": 150.0},
+                properties={
+                    "feltØ": "unknown-collection",
+                    "egenskaper": {"verdiÅ": 150},
+                },
             ),
         },
         RejectedItem(1, "insert", "bogus-collection", False, "P0001"),
@@ -76,38 +79,46 @@ REJECTION_CASES = [
         1,
         {
             "action": "insert",
-            "collection": "parcels",
-            "feature": _sample_feature(
-                PARCELS,
+            "collection": PLAIN,
+            "feature": sample_feature(
+                PLAIN_COLLECTION,
                 geometry="nonsense",
-                properties={"label": "bad-geometry-string", "area_m2": 160.0},
+                properties={
+                    "feltØ": "bad-geometry-string",
+                    "egenskaper": {"verdiÅ": 160},
+                },
             ),
         },
-        RejectedItem(1, "insert", "parcels", True, "P0001"),
+        RejectedItem(1, "insert", PLAIN, True, "P0001"),
     ),
     RejectionCase(
         "postgis-rejects-geojson-object",
         1,
         {
             "action": "insert",
-            "collection": "parcels",
-            "feature": _sample_feature(
-                PARCELS,
-                geometry={"type": PARCELS.geometry_type, "coordinates": "nonsense"},
-                properties={"label": "bad-geometry", "area_m2": 170.0},
+            "collection": PLAIN,
+            "feature": sample_feature(
+                PLAIN_COLLECTION,
+                geometry={
+                    "type": PLAIN_COLLECTION.geometry(
+                        PLAIN_COLLECTION.primary_geometry
+                    ).geometry_type,
+                    "coordinates": "nonsense",
+                },
+                properties={"feltØ": "bad-geometry", "egenskaper": {"verdiÅ": 170}},
             ),
         },
-        RejectedItem(1, "insert", "parcels", True, "XX000"),
+        RejectedItem(1, "insert", PLAIN, True, "XX000"),
     ),
     RejectionCase(
         "delete-of-nonexistent-id",
         1,
         {
             "action": "delete",
-            "collection": "parcels",
+            "collection": PLAIN,
             "id": str(uuid4()),
         },
-        RejectedItem(1, "delete", "parcels", False, "P0001"),
+        RejectedItem(1, "delete", PLAIN, False, "P0001"),
     ),
 ]
 

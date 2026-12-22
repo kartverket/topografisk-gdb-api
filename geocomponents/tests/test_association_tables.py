@@ -100,7 +100,7 @@ def test_logical_schema_marks_derived_geometry_read_only_and_not_required(
         "type": "object",
         "properties": {
             "id": {"type": "string", "format": "uuid", "x-ogc-role": "id"},
-            "geometry": {
+            "area": {
                 "format": "geometry-multipolygon",
                 "x-ogc-role": "primary-geometry",
                 "readOnly": True,
@@ -226,7 +226,7 @@ def test_derived_surface_geometry_columns_are_nullable(topology_conn):
     rows = topology_conn.execute(
         "select table_name, is_nullable "
         "from information_schema.columns "
-        "where table_schema = 'topology' and column_name = 'geometry' "
+        "where table_schema = 'topology' and column_name = 'area' "
         "and table_name in ('surface', 'surface2') "
         "order by table_name"
     ).fetchall()
@@ -262,30 +262,16 @@ def test_constraints_are_canonical(topology_conn):
     )
 
 
-def test_dataset_with_no_relationships_applies_cleanly(db):
+def test_dataset_with_no_relationships_applies_cleanly(db, simple_dataset):
     """A dataset with no relationships gets no association tables"""
-    raw = {
-        "name": "no_rels",
-        "srid": 4326,
-        "collections": [{"name": "item", "geometry": {"type": "Point"}}],
-    }
-    plan = build_schema_plan(resolve_dataset(DatasetDef.model_validate(raw)))
+    plan = build_schema_plan(simple_dataset)
     assert plan.association_role_rows == ()
 
-    conn = psycopg.connect(db, autocommit=False)
-    try:
-        with conn.transaction():
-            conn.execute("drop schema if exists no_rels cascade")
-        postgis.apply_tables(conn, plan)
+    with _schema_conn(db, plan, with_functions=False) as conn:
         exists = conn.execute(
-            "select 1 from information_schema.tables "
-            "where table_schema = 'no_rels' and table_name = 'association_role'"
-        ).fetchone()
+            "select to_regclass(%s)", (f'"{plan.schema_name}".association_role',)
+        ).fetchone()[0]
         assert exists is None
-    finally:
-        with conn.transaction():
-            conn.execute("drop schema if exists no_rels cascade")
-        conn.close()
 
 
 def test_apply_tables_refuses_removed_role_and_keeps_its_links(topology_conn, db):
@@ -320,7 +306,7 @@ def test_apply_tables_refuses_removed_role_and_keeps_its_links(topology_conn, db
         surface["relationships"] = [
             r for r in surface["relationships"] if r["property"] != "boundedByOuter"
         ]
-        surface["geometry"].pop("derived", None)
+        surface["geometries"][0].pop("derived")
         stripped_plan = build_schema_plan(
             resolve_dataset(DatasetDef.model_validate(raw))
         )
@@ -364,21 +350,3 @@ def test_association_has_no_target_collection_column(topology_conn):
         "where conrelid = 'topology.association_role'::regclass and contype = 'u'"
     ).fetchall()
     assert unique_constraints == []
-
-
-def test_relationship_target_not_in_dataset_rejected_at_load_time():
-    from geocomponents.descriptions.loader import DescriptionError
-
-    raw = {
-        "name": "x",
-        "srid": 4326,
-        "collections": [
-            {
-                "name": "c",
-                "geometry": {"type": "Point"},
-                "relationships": [{"property": "link", "target": "ghost"}],
-            }
-        ],
-    }
-    with pytest.raises(DescriptionError, match="unknown collection 'ghost'"):
-        resolve_dataset(DatasetDef.model_validate(raw))

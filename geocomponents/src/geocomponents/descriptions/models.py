@@ -73,9 +73,7 @@ class CodeList(BaseModel):
     values: list[CodeListValue] = Field(default_factory=list)
 
 
-_VALID_SERVER_MANAGED_TOKENS: frozenset[str] = frozenset(
-    {"outward_identifier", "timestamp_iso"}
-)
+_VALID_SERVER_MANAGED_TOKENS: frozenset[str] = frozenset({"timestamp_iso"})
 
 
 class FieldDef(BaseModel):
@@ -94,7 +92,6 @@ class FieldDef(BaseModel):
     codelist: str | None = None
     max_length: int | None = Field(default=None, gt=0)
     required: bool = False
-    auto_increment: bool = False
     description: str | None = None
     # Nested sub-fields for type:object columns (stored as JSONB).
     fields: list[FieldDef] = Field(default_factory=list)
@@ -111,8 +108,6 @@ class FieldDef(BaseModel):
             )
         if self.max_length is not None and self.type != "string":
             raise ValueError("max_length is only supported for string fields")
-        if self.auto_increment and self.type != "integer":
-            raise ValueError("auto_increment is only supported for integer fields")
         validate_unique_names(
             (field.name for field in self.fields), where="nested fields"
         )
@@ -139,17 +134,13 @@ class DerivedHoles(StrEnum):
 
 
 class DerivedRoleDef(BaseModel):
+    """One relationship a derived geometry reads, and the target geometry it reads."""
+
     model_config = ConfigDict(extra="forbid")
 
     name: RelationshipPropertyName
+    geometry: LegalName
     when: LegalName | None = None
-
-    @model_validator(mode="before")
-    @classmethod
-    def _coerce_bare_name(cls, value):
-        if isinstance(value, str):
-            return {"name": value}
-        return value
 
 
 class DerivedDef(BaseModel):
@@ -174,7 +165,8 @@ class DerivedDef(BaseModel):
 class GeometryDef(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    type: GeometryType = "Point"
+    name: LegalName
+    type: GeometryType
     has_z: bool = False
     required: bool = True
     derived: DerivedDef | None = None
@@ -186,9 +178,7 @@ class GeometryDef(BaseModel):
             and self.derived.rule == "footprint"
             and self.type != "MultiPolygon"
         ):
-            raise ValueError(
-                "geometry.derived rule 'footprint' requires type 'MultiPolygon'"
-            )
+            raise ValueError("derived rule 'footprint' requires type 'MultiPolygon'")
         return self
 
 
@@ -209,7 +199,6 @@ class RelationshipDef(BaseModel):
 _RESERVED_PROPERTY_NAMES = frozenset(
     {
         "id",
-        "geometry",
         # The generated feature functions take the coordinate SRID as ``crs``.
         "crs",
     }
@@ -224,31 +213,41 @@ class CollectionDef(BaseModel):
     description: str | None = None
     feature_model: FeatureModel = "simple"
     bounds: BoundsValue | None = None
-    geometry: GeometryDef = Field(default_factory=GeometryDef)
+    geometries: list[GeometryDef] = Field(min_length=1)
+    primary_geometry: str | None = None
     fields: list[FieldDef] = Field(default_factory=list)
     relationships: list[RelationshipDef] = Field(default_factory=list)
-    # Dot-path to the JSONB sub-field whose value is injected from the feature
-    # id on read and stripped on write (e.g. "identifikasjon.lokalid").
-    outward_identifier: str | None = None
-    # Maps dot-paths to server-managed token values.  Allowed tokens:
-    # "outward_identifier" — for JSONB targets, inject id::text on read and
-    #                         strip on write; for scalar targets, copy the
-    #                         referenced outward_identifier value on write.
-    # "timestamp_iso"      — inject now()::text on write.
+    # Field path that carries the feature id (e.g. "identifikasjon.lokalid").
+    id: str | None = None
+    # Maps dot-paths to server-managed tokens; "timestamp_iso" injects now() on write.
     server_managed: dict[str, str] = Field(default_factory=dict)
 
     @model_validator(mode="after")
     def _validate_collection(self):
         names = [
+            *(geometry.name for geometry in self.geometries),
             *(field.name for field in self.fields),
             *(rel.property for rel in self.relationships),
         ]
         validate_unique_names(
-            names, where=f"collection {self.name!r} fields and relationships"
+            names,
+            where=f"collection {self.name!r} geometries, fields and relationships",
         )
         for name in names:
             if name.casefold() in _RESERVED_PROPERTY_NAMES:
                 raise ValueError(f"property {name!r} is reserved")
+        if self.primary_geometry is None:
+            if len(self.geometries) > 1:
+                raise ValueError(
+                    f"collection {self.name!r} has several geometries and must "
+                    "name its primary_geometry"
+                )
+            self.primary_geometry = self.geometries[0].name
+        elif self.geometry_named(self.primary_geometry) is None:
+            raise ValueError(
+                f"collection {self.name!r} primary_geometry "
+                f"{self.primary_geometry!r} does not exist"
+            )
         invalid_tokens = {
             v
             for v in self.server_managed.values()
@@ -260,6 +259,9 @@ class CollectionDef(BaseModel):
                 f"allowed: {sorted(_VALID_SERVER_MANAGED_TOKENS)}"
             )
         return self
+
+    def geometry_named(self, name: str) -> GeometryDef | None:
+        return next((g for g in self.geometries if g.name == name), None)
 
 
 class DatasetDef(BaseModel):
@@ -297,7 +299,6 @@ class ResolvedField:
     sql_type: str
     required: bool = False
     codelist: str | None = None  # kept for future DB-side enforcement
-    auto_increment: bool = False
     # Non-empty for type:object fields; contains the resolved sub-fields.
     sub_fields: tuple[ResolvedField, ...] = field(default_factory=tuple)
     # True when the schema builder should emit an index for this field.
@@ -317,6 +318,7 @@ class ResolvedRelationship:
 class ResolvedDerivedRole:
     property: str
     target: str
+    target_geometry: str
     when_field: str | None = None
 
 
@@ -329,20 +331,27 @@ class ResolvedDerivedDef:
 
 
 @dataclass(frozen=True)
+class ResolvedGeometry:
+    name: str
+    geometry_type: str
+    has_z: bool = False
+    required: bool = True
+    derived: ResolvedDerivedDef | None = None
+
+
+@dataclass(frozen=True)
 class ResolvedCollection:
     name: str
     title: str
     description: str
     feature_model: str
-    geometry_type: str
+    geometries: tuple[ResolvedGeometry, ...]
+    primary_geometry: str
     fields: tuple[ResolvedField, ...]
     relationships: tuple[ResolvedRelationship, ...]
-    derived: ResolvedDerivedDef | None = None
-    has_z: bool = False
-    geometry_required: bool = True
     bounds: BoundsValue | None = None
-    # Dot-path to the outward-identifier sub-field (e.g. "identifikasjon.lokalid").
-    outward_identifier_path: str | None = None
+    # Field path that carries the feature id, e.g. ("identifikasjon", "lokalid").
+    id_path: tuple[str, ...] | None = None
     # Server-managed dot-paths -> token values (mirrors CollectionDef.server_managed).
     server_managed_paths: dict[str, str] = field(default_factory=dict)
 
@@ -350,9 +359,8 @@ class ResolvedCollection:
     def id_field(self) -> str:
         return "id"
 
-    @property
-    def geometry_field(self) -> str:
-        return "geometry"
+    def geometry(self, name: str) -> ResolvedGeometry:
+        return next(g for g in self.geometries if g.name == name)
 
     @property
     def supports_crud(self) -> bool:

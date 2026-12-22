@@ -578,7 +578,7 @@ $disp$""",
             "Feature geometries are read in the storage CRS. "
             "Raises only for an unknown dataset, or a class-42 error from an undefined function, table, or column, which signals a broken deployment rather than bad input. "
             "Relationship-write contract for each declared link property: "
-            "insert writes one association row per element, target resolved by outward-identifier lookup and stored as its uuid. "
+            "insert writes one association row per element, target resolved by its id and stored as its uuid. "
             "update replaces only the rows for properties named in the document; absent declared properties keep their rows. "
             "replace clears all declared property rows first, then re-writes those present in the document. "
             "delete removes all rows where this feature is the source."
@@ -606,17 +606,22 @@ def _server_write_columns(table: TablePlan) -> list[ColumnPlan]:
 
 
 def _scalar_properties_object(table: TablePlan, alias: str) -> str:
+    row_id = f'{alias}."{table.id_column}"::text'
+    id_path = table.id_path or ()
     pairs = []
+    if len(id_path) == 1:
+        pairs.append(f"'{_quote_key(id_path[0])}', {row_id}")
     for col in table.property_columns:
         val = f'{alias}."{col.name}"'
-        if col.id_inject_key:
-            # Inject the row id as a sub-key into the JSONB column on read.
+        if id_path[:-1] == (col.name,):
             val = (
-                f"({val} || jsonb_build_object("
-                f"'{_quote_key(col.id_inject_key)}', "
-                f'{alias}."{table.id_column}"::text))'
+                f"({val} || jsonb_build_object('{_quote_key(id_path[-1])}', {row_id}))"
             )
         pairs.append(f"'{_quote_key(col.name)}', {val}")
+    pairs.extend(
+        f"'{_quote_key(geom.name)}', {_geometry_to_geojson(geom, alias)}"
+        for geom in table.secondary_geometries
+    )
     return (
         "jsonb_strip_nulls(jsonb_build_object(\n      "
         + ",\n      ".join(pairs)
@@ -628,7 +633,7 @@ def _association_element_object(role: CollectionRolePlan, target_id_sql: str) ->
     return (
         "jsonb_build_object("
         f"'featuretype', '{_quote_key(role.target_collection)}', "
-        f"'{_quote_key(role.oi_leaf)}', {target_id_sql}::text)"
+        f"'{_quote_key(role.id_leaf)}', {target_id_sql}::text)"
     )
 
 
@@ -681,7 +686,7 @@ def _feature_object(
         "jsonb_build_object(\n"
         "    'type', 'Feature',\n"
         f"    'id', {alias}.\"{table.id_column}\",\n"
-        f"    'geometry', {_geometry_to_geojson(table.geometry, alias)},\n"
+        f"    'geometry', {_geometry_to_geojson(table.geometry(table.primary_geometry), alias)},\n"
         f"    'properties', {_properties_object(plan, alias, assoc_expr)}\n"
         "  )"
     )
@@ -700,11 +705,25 @@ def _geometry_to_geojson(geom: GeometryColumnPlan, alias: str) -> str:
     )
 
 
-def _geom_from_feature(table: TablePlan) -> str:
-    geom = table.geometry
+def _geometry_input(geom: GeometryColumnPlan, primary_geometry: str) -> str:
+    """Where a geometry sits in an incoming GeoJSON feature."""
+    if geom.name == primary_geometry:
+        return "feature->'geometry'"
+    return f"feature->'properties'->'{_quote_key(geom.name)}'"
+
+
+def _geometry_supplied(geom: GeometryColumnPlan, primary_geometry: str) -> str:
+    """True when the incoming feature has the geometry's member, even if null."""
+    if geom.name == primary_geometry:
+        return "feature ? 'geometry'"
+    return f"coalesce(feature->'properties' ? '{_quote_key(geom.name)}', false)"
+
+
+def _geom_from_feature(geom: GeometryColumnPlan, primary_geometry: str) -> str:
+    value = _geometry_input(geom, primary_geometry)
     stored = (
-        "case when jsonb_typeof(feature->'geometry') = 'object' "
-        "then topogdb.geometry_from_geojson(feature->'geometry', "
+        f"case when jsonb_typeof({value}) = 'object' "
+        f"then topogdb.geometry_from_geojson({value}, "
         f"{_requested_srid(geom)}, {geom.srid}) "
         "else null end"
     )
@@ -718,7 +737,7 @@ def _prop_read(col: ColumnPlan) -> str:
     """SQL expression that extracts one property from the incoming feature JSON.
 
     For JSONB columns this applies the server-managed transforms: strips
-    declared keys (e.g. the outward identifier the client must not persist)
+    declared keys (e.g. the id path key the client must not persist)
     and injects write-time computed values (e.g. ISO timestamps).
     For scalar columns it does the original ->>'key'::type cast.
     """
@@ -923,75 +942,76 @@ def _nested_checks(
     return checks
 
 
-def _derived_geometry_guard(plan: CollectionPlan) -> str:
+def _derived_geometry_guard(plan: CollectionPlan, geom: GeometryColumnPlan) -> str:
     if plan.derived is None:
         raise ValueError("derived geometry guard requires a derived collection")
     props = ", ".join(
         _quote_key(role.property) for role in _derived_roles(plan.derived)
     )
+    name = _quote_key(geom.name)
+    supplied = _geometry_supplied(geom, plan.table.primary_geometry)
+    value = _geometry_input(geom, plan.table.primary_geometry)
     return (
-        "  if feature ? 'geometry' and jsonb_typeof(feature->'geometry') <> 'null' then\n"
-        f"    raise exception 'collection {plan.collection_name}: geometry is derived from boundary properties {props}; geometry must be null' using errcode = 'P0001';\n"
+        f"  if {supplied} and jsonb_typeof({value}) <> 'null' then\n"
+        f"    raise exception 'collection {plan.collection_name}: geometry {name} is derived from boundary properties {props}; it must be null' using errcode = 'P0001';\n"
         "  end if;"
     )
 
 
 def _geom_checks(plan: CollectionPlan, *, guarded_by_presence: bool) -> list[str]:
-    """IF blocks that raise P0001 when geometry is missing, invalid, or non-simple."""
-    if not plan.geometry_writable:
-        return [_derived_geometry_guard(plan)]
-
-    table = plan.table
+    """IF blocks that raise P0001 when a geometry is missing, invalid, or non-simple."""
     checks: list[str] = []
-    # Complete writes require the member; PATCH validates it only when supplied.
-    if table.geometry.nullable:
-        invalid_type = "jsonb_typeof(feature->'geometry') not in ('object', 'null')"
-    else:
-        invalid_type = "jsonb_typeof(feature->'geometry') <> 'object'"
-    if guarded_by_presence:
-        first_condition = f"feature ? 'geometry' and {invalid_type}"
-    else:
-        first_condition = f"not feature ? 'geometry' or {invalid_type}"
-    checks.append(
-        f"  if {first_condition} then\n"
-        f"    raise exception 'missing geometry' using errcode = 'P0001';\n"
-        f"  end if;"
-    )
-
-    geom_expr = _geom_from_feature(table)
-    # Add Validity and simplicity checks
-    checks.append(
-        f"  if jsonb_typeof(feature->'geometry') = 'object' then\n"
-        f"    if not ST_IsValid({geom_expr}) then\n"
-        f"      raise exception 'invalid geometry' using errcode = 'P0001';\n"
-        f"    end if;\n"
-        f"    if not ST_IsSimple({geom_expr}) then\n"
-        f"      raise exception 'non-simple geometry' using errcode = 'P0001';\n"
-        f"    end if;\n"
-        f"  end if;"
-    )
+    primary_geometry = plan.table.primary_geometry
+    for geom in plan.table.geometries:
+        if not geom.writable:
+            checks.append(_derived_geometry_guard(plan, geom))
+            continue
+        value = _geometry_input(geom, primary_geometry)
+        name = _quote_key(geom.name)
+        # GeoJSON always has a geometry member, so complete writes require the
+        # primary's; an optional geometry in properties may be left out.
+        # PATCH validates a member only when it is supplied.
+        if not geom.nullable:
+            allowed = "('object')"
+        elif geom.name == primary_geometry:
+            allowed = "('object', 'null')"
+        else:
+            allowed = "('object', 'null', 'missing')"
+        invalid_type = f"coalesce(jsonb_typeof({value}), 'missing') not in {allowed}"
+        if guarded_by_presence:
+            supplied = _geometry_supplied(geom, primary_geometry)
+            first_condition = f"{supplied} and {invalid_type}"
+        else:
+            first_condition = invalid_type
+        geom_expr = _geom_from_feature(geom, primary_geometry)
+        checks.append(
+            f"  if {first_condition} then\n"
+            f"    raise exception 'missing geometry {name}' using errcode = 'P0001';\n"
+            f"  end if;\n"
+            f"  if jsonb_typeof({value}) = 'object' then\n"
+            f"    if not ST_IsValid({geom_expr}) then\n"
+            f"      raise exception 'invalid geometry {name}' using errcode = 'P0001';\n"
+            f"    end if;\n"
+            f"    if not ST_IsSimple({geom_expr}) then\n"
+            f"      raise exception 'non-simple geometry {name}' using errcode = 'P0001';\n"
+            f"    end if;\n"
+            f"  end if;"
+        )
     return checks
 
 
-def _geometry_insert_value(plan: CollectionPlan) -> str:
-    if not plan.geometry_writable:
-        return "null"
-    return _geom_from_feature(plan.table)
+def _geometry_write_value(geom: GeometryColumnPlan, primary_geometry: str) -> str:
+    """The stored value on create and replace; derived geometries start empty."""
+    return _geom_from_feature(geom, primary_geometry) if geom.writable else "null"
 
 
-def _geometry_replace_value(plan: CollectionPlan) -> str:
-    if not plan.geometry_writable:
-        return "null"
-    return _geom_from_feature(plan.table)
-
-
-def _geometry_update_value(plan: CollectionPlan) -> str:
-    t = plan.table
-    if not plan.geometry_writable:
+def _geometry_update_value(geom: GeometryColumnPlan, primary_geometry: str) -> str:
+    """The stored value on PATCH: unchanged unless the feature supplies it."""
+    if not geom.writable:
         return "null"
     return (
-        f"case when feature ? 'geometry' "
-        f'then {_geom_from_feature(t)} else "{t.geometry.name}" end'
+        f"case when {_geometry_supplied(geom, primary_geometry)} "
+        f'then {_geom_from_feature(geom, primary_geometry)} else "{geom.name}" end'
     )
 
 
@@ -1026,7 +1046,7 @@ def _link_validation_block(role: CollectionRolePlan) -> str:
     """
     prop = _quote_key(role.property)
     target = _quote_key(role.target_collection)
-    oi_leaf = _quote_key(role.oi_leaf)
+    id_leaf = _quote_key(role.id_leaf)
     vname = _safe_var_name(role.property)
     return f"""\
   if feature->'properties' ? '{prop}' then
@@ -1043,19 +1063,19 @@ def _link_validation_block(role: CollectionRolePlan) -> str:
         raise exception 'property {prop}: featuretype % is not {target}',
           coalesce(_elem->>'featuretype', 'null') using errcode = 'P0001';
       end if;
-      if not (_elem ? '{oi_leaf}') then
-        raise exception 'property {prop}: expected identifier key {oi_leaf}'
+      if not (_elem ? '{id_leaf}') then
+        raise exception 'property {prop}: expected identifier key {id_leaf}'
           using errcode = 'P0001';
       end if;
-            if pg_input_is_valid(_elem->>'{oi_leaf}', 'uuid') is not true then
-                raise exception 'field {prop}.{oi_leaf}: value % is not a uuid',
-                    coalesce(_elem->>'{oi_leaf}', 'null') using errcode = 'P0001';
+            if pg_input_is_valid(_elem->>'{id_leaf}', 'uuid') is not true then
+                raise exception 'field {prop}.{id_leaf}: value % is not a uuid',
+                    coalesce(_elem->>'{id_leaf}', 'null') using errcode = 'P0001';
             end if;
       select "id" into _target_id from {qualified(role.target_table)}
-        where {role.oi_lookup_cond};
+        where {role.id_lookup_cond};
       if not found then
         raise exception 'property {prop}: missing_member % not found in {target}',
-          coalesce(_elem->>'{oi_leaf}', 'null') using errcode = 'P0001';
+          coalesce(_elem->>'{id_leaf}', 'null') using errcode = 'P0001';
       end if;
       _ids_{vname} := array_append(_ids_{vname}, _target_id);
     end loop;
@@ -1330,7 +1350,7 @@ def _fn_footprint_members(plan: CollectionPlan, derived: DerivedPlan) -> str:
             "           a.target_collection,\n"
             "           a.target_id,\n"
             f"           {included_expr} as included,\n"
-            '           t."geometry" as geom\n'
+            f'           t."{role.target_geometry}" as geom\n'
             f"    from {identifier(plan.table.schema, f'_{plan.collection_name}_associations')}(fid) a\n"
             f'    left join {qualified(role.target_table)} t on t."id" = a.target_id\n'
             f"    where a.property = '{_quote_key(role.property)}'"
@@ -1745,7 +1765,7 @@ $func$"""
     updates = ",\n".join(
         f"""{identifier(f"updated_{coll.collection_name}")} as (
     update {identifier(plan.schema_name, coll.collection_name)} t
-       set \"{coll.geometry_field}\" = measured.footprint
+       set \"{coll.derived.geometry}\" = measured.footprint
       from measured
       cross join invalid
      where invalid.findings = '[]'::jsonb
@@ -1811,7 +1831,7 @@ $func$"""
 
 def _fn_items(plan: CollectionPlan) -> str:
     t = plan.table
-    geom = t.geometry.name
+    primary = t.geometry(t.primary_geometry)
     links_cte = ""
     links_join = ""
     assoc_expr = "null"
@@ -1851,7 +1871,7 @@ returns jsonb language sql stable as $func$
   with filtered as (
     select t.* from {qualified(t.qualified)} t
     where bbox is null
-       or t."{geom}" && ST_MakeEnvelope(bbox[1], bbox[2], bbox[3], bbox[4], {t.geometry.srid})
+       or t."{primary.name}" && ST_MakeEnvelope(bbox[1], bbox[2], bbox[3], bbox[4], {primary.srid})
   ),
     page as (select * from filtered order by "{t.id_column}" offset off limit lim){links_cte}
   select jsonb_build_object(
@@ -1867,9 +1887,26 @@ returns jsonb language sql stable as $func$
 $func$"""
 
 
-def _oi_column(table: TablePlan) -> ColumnPlan | None:
-    """Return the JSONB column carrying the outward-identifier sub-key, or None."""
-    return next((c for c in table.property_columns if c.id_inject_key), None)
+def _id_path_value(table: TablePlan) -> str | None:
+    """The incoming text value at the collection's id path, if it has one."""
+    if table.id_path is None:
+        return None
+    *parents, leaf = table.id_path
+    expr = "feature->'properties'" + "".join(f"->'{_quote_key(p)}'" for p in parents)
+    return f"({expr}->>'{_quote_key(leaf)}')"
+
+
+def _id_path_guard(table: TablePlan) -> str:
+    """On replace/update, a supplied id path value must equal the feature id."""
+    value = _id_path_value(table)
+    if value is None:
+        return ""
+    label = _quote_key(".".join(table.id_path))
+    return (
+        f"  if {value} is not null and {value} <> fid::text then\n"
+        f"    raise exception '{label} does not match the feature id' using errcode = 'P0001';\n"
+        "  end if;\n"
+    )
 
 
 def _uuid_check(value_expr: str, field_path: str) -> str:
@@ -1884,44 +1921,43 @@ def _uuid_check(value_expr: str, field_path: str) -> str:
 
 def _fn_create(plan: CollectionPlan) -> str:
     t = plan.table
-    oi = _oi_column(t)
+    id_value = _id_path_value(t)
     writable = t.writable_columns
     sw = _server_write_columns(t)
     cols = ", ".join(
-        [f'"{t.id_column}"', f'"{t.geometry.name}"']
+        [f'"{t.id_column}"']
+        + [f'"{g.name}"' for g in t.geometries]
         + [f'"{c.name}"' for c in writable]
         + [f'"{c.name}"' for c in sw]
     )
-    if oi:
-        col_key = _quote_key(oi.name)
-        sub_key = _quote_key(oi.id_inject_key)
-        oi_declare = (
-            f"  _oi_raw text := feature->'properties'->'{col_key}'->>'{sub_key}';\n"
-        )
-        oi_resolve = (
-            "  if (feature->>'id') is not null and _oi_raw is not null\n"
-            "     and (feature->>'id') <> _oi_raw then\n"
-            "    raise exception 'feature.id and outward identifier disagree: %, %',\n"
-            "      feature->>'id', _oi_raw using errcode = 'P0001';\n"
+    if id_value:
+        label = _quote_key(".".join(t.id_path))
+        id_declare = f"  _id_path_raw text := {id_value};\n"
+        id_resolve = (
+            "  if (feature->>'id') is not null and _id_path_raw is not null\n"
+            "     and (feature->>'id') <> _id_path_raw then\n"
+            f"    raise exception 'feature.id and {label} disagree: %, %',\n"
+            "      feature->>'id', _id_path_raw using errcode = 'P0001';\n"
             "  end if;\n"
-            "  new_id := coalesce((feature->>'id')::uuid, _oi_raw::uuid, gen_random_uuid());\n"
+            "  new_id := coalesce((feature->>'id')::uuid, _id_path_raw::uuid, gen_random_uuid());\n"
         )
         id_checks = "\n".join(
             (
                 _uuid_check("feature->>'id'", "id"),
-                _uuid_check("_oi_raw", f"{oi.name}.{oi.id_inject_key}"),
+                _uuid_check("_id_path_raw", label),
             )
         )
-        duplicate_value = "coalesce(feature->>'id', _oi_raw)"
+        duplicate_value = "coalesce(feature->>'id', _id_path_raw)"
         id_val = "new_id"
     else:
-        oi_declare = ""
-        oi_resolve = ""
+        id_declare = ""
+        id_resolve = ""
         id_checks = _uuid_check("feature->>'id'", "id")
         duplicate_value = "feature->>'id'"
         id_val = "coalesce((feature->>'id')::uuid, gen_random_uuid())"
     vals = ", ".join(
-        [id_val, _geometry_insert_value(plan)]
+        [id_val]
+        + [_geometry_write_value(g, t.primary_geometry) for g in t.geometries]
         + [_prop_read(c) for c in writable]
         + [c.server_write_expr for c in sw]
     )
@@ -1936,8 +1972,8 @@ def _fn_create(plan: CollectionPlan) -> str:
     roles = plan.roles
     declare_extra = _link_declare_vars(roles)
     declare = (
-        f"declare new_id uuid;\n{oi_declare}{declare_extra}"
-        if (oi_declare or declare_extra)
+        f"declare new_id uuid;\n{id_declare}{declare_extra}"
+        if (id_declare or declare_extra)
         else "declare new_id uuid;"
     )
     link_validate = "\n".join(_link_validation_block(r) for r in roles)
@@ -1949,7 +1985,7 @@ create or replace function {qualified(plan.functions["create"])}(feature jsonb, 
 returns uuid language plpgsql as $func$
 {declare}
 begin
-{guard_block}{link_validate_block}{oi_resolve}  begin
+{guard_block}{link_validate_block}{id_resolve}  begin
         insert into {qualified(t.qualified)} ({cols})
         values ({vals})
         returning "{t.id_column}" into new_id;
@@ -1965,11 +2001,13 @@ $func$"""
 
 def _fn_replace(plan: CollectionPlan) -> str:
     t = plan.table
-    oi = _oi_column(t)
     roles = plan.roles
     writable = t.writable_columns
     sw = _server_write_columns(t)
-    sets = [f'"{t.geometry.name}" = {_geometry_replace_value(plan)}']
+    sets = [
+        f'"{g.name}" = {_geometry_write_value(g, t.primary_geometry)}'
+        for g in t.geometries
+    ]
     sets += [f'"{c.name}" = {_prop_read(c)}' for c in writable]
     sets += [f'"{c.name}" = {c.server_write_expr}' for c in sw]
     set_clause = ",\n      ".join(sets)
@@ -1980,17 +2018,7 @@ def _fn_replace(plan: CollectionPlan) -> str:
         *_geom_checks(plan, guarded_by_presence=False),
     ]
     guard_block = ("\n".join(validations) + "\n") if validations else ""
-    if oi:
-        col_key = _quote_key(oi.name)
-        sub_key = _quote_key(oi.id_inject_key)
-        oi_guard = (
-            f"  if (feature->'properties'->'{col_key}'->>'{sub_key}') is not null\n"
-            f"     and (feature->'properties'->'{col_key}'->>'{sub_key}') <> fid::text then\n"
-            f"    raise exception 'outward identifier does not match' using errcode = 'P0001';\n"
-            f"  end if;\n"
-        )
-    else:
-        oi_guard = ""
+    id_guard = _id_path_guard(t)
     declare_extra = _link_declare_vars(roles)
     declare_block = ("declare\n" + declare_extra) if declare_extra else ""
     link_validate = "\n".join(_link_validation_block(r) for r in roles)
@@ -2006,7 +2034,7 @@ create or replace function {qualified(plan.functions["replace"])}(fid uuid, feat
 returns boolean language plpgsql as $func$
 {declare_block}
 begin
-{guard_block}{oi_guard}{link_validate_block}  update {qualified(t.qualified)} set
+{guard_block}{id_guard}{link_validate_block}  update {qualified(t.qualified)} set
       {set_clause}
   where "{t.id_column}" = fid;
   if not found then return false; end if;
@@ -2018,7 +2046,7 @@ $func$"""
 create or replace function {qualified(plan.functions["replace"])}(fid uuid, feature jsonb, crs integer default null)
 returns boolean language plpgsql as $func$
 begin
-{guard_block}{oi_guard}  update {qualified(t.qualified)} set
+{guard_block}{id_guard}  update {qualified(t.qualified)} set
       {set_clause}
   where "{t.id_column}" = fid;
   return found;
@@ -2030,11 +2058,13 @@ $func$"""
 def _fn_update(plan: CollectionPlan) -> str:
     """Partial update: only keys present in the incoming feature change."""
     t = plan.table
-    oi = _oi_column(t)
     roles = plan.roles
     writable = t.writable_columns
     sw = _server_write_columns(t)
-    sets = [f'"{t.geometry.name}" = {_geometry_update_value(plan)}']
+    sets = [
+        f'"{g.name}" = {_geometry_update_value(g, t.primary_geometry)}'
+        for g in t.geometries
+    ]
     for c in writable:
         sets.append(
             f"\"{c.name}\" = case when feature->'properties' ? '{_quote_key(c.name)}' "
@@ -2050,17 +2080,7 @@ def _fn_update(plan: CollectionPlan) -> str:
         *_geom_checks(plan, guarded_by_presence=True),
     ]
     guard_block = ("\n".join(validations) + "\n") if validations else ""
-    if oi:
-        col_key = _quote_key(oi.name)
-        sub_key = _quote_key(oi.id_inject_key)
-        oi_guard = (
-            f"  if (feature->'properties'->'{col_key}'->>'{sub_key}') is not null\n"
-            f"     and (feature->'properties'->'{col_key}'->>'{sub_key}') <> fid::text then\n"
-            f"    raise exception 'outward identifier does not match' using errcode = 'P0001';\n"
-            f"  end if;\n"
-        )
-    else:
-        oi_guard = ""
+    id_guard = _id_path_guard(t)
     declare_extra = _link_declare_vars(roles)
     declare_block = ("declare\n" + declare_extra) if declare_extra else ""
     link_validate = "\n".join(_link_validation_block(r) for r in roles)
@@ -2073,7 +2093,7 @@ create or replace function {qualified(plan.functions["update"])}(fid uuid, featu
 returns boolean language plpgsql as $func$
 {declare_block}
 begin
-{guard_block}{oi_guard}{link_validate_block}  update {qualified(t.qualified)} set
+{guard_block}{id_guard}{link_validate_block}  update {qualified(t.qualified)} set
       {set_clause}
   where "{t.id_column}" = fid;
   if not found then return false; end if;
@@ -2085,7 +2105,7 @@ $func$"""
 create or replace function {qualified(plan.functions["update"])}(fid uuid, feature jsonb, crs integer default null)
 returns boolean language plpgsql as $func$
 begin
-{guard_block}{oi_guard}  update {qualified(t.qualified)} set
+{guard_block}{id_guard}  update {qualified(t.qualified)} set
       {set_clause}
   where "{t.id_column}" = fid;
   return found;

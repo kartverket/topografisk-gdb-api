@@ -20,12 +20,14 @@ from geocomponents.descriptions.models import (
     CodeList,
     CollectionDef,
     DatasetDef,
+    DerivedDef,
     FieldDef,
     ResolvedCollection,
     ResolvedDataset,
     ResolvedDerivedDef,
     ResolvedDerivedRole,
     ResolvedField,
+    ResolvedGeometry,
     ResolvedRelationship,
 )
 from geocomponents.descriptions.naming import validate_unique_names
@@ -110,7 +112,6 @@ def _resolve_field(
             "text",
             fld.required,
             codelist=fld.codelist,
-            auto_increment=fld.auto_increment,
             indexable=fld.indexable,
             codelist_values=tuple(v.code for v in cl.values),
         )
@@ -127,7 +128,6 @@ def _resolve_field(
             if fld.type == "string" and fld.max_length is not None
             else BUILTIN_SQL_TYPES[fld.type],
             fld.required,
-            auto_increment=fld.auto_increment,
             indexable=fld.indexable,
             max_length=fld.max_length,
         )
@@ -163,6 +163,32 @@ def _resolve_dot_path(
     return found
 
 
+_ID_SQL_TYPES = frozenset({"text", "uuid"})
+
+
+def _validate_id_path(
+    fields: tuple[ResolvedField, ...], coll: CollectionDef, *, where: str
+) -> None:
+    """The id path names a top-level field or a key of a top-level object."""
+    path = coll.id
+    if (
+        path.count(".") > 1
+    ):  # Current read/write contract limitation. Lifted with #192 and #244
+        raise DescriptionError(
+            f"{where}: id path '{path}' may be at most one object deep"
+        )
+    leaf = _resolve_dot_path(fields, path, where=where, kind="id")
+    if leaf.sql_type not in _ID_SQL_TYPES or leaf.codelist is not None:
+        raise DescriptionError(
+            f"{where}: id path '{path}' must name a string or uuid field "
+            "without a codelist or max_length"
+        )
+    if path in coll.server_managed:
+        raise DescriptionError(
+            f"{where}: id path '{path}' cannot also be server_managed"
+        )
+
+
 def _resolve_relationships(
     coll: CollectionDef,
     collection_names: set[str],
@@ -181,14 +207,13 @@ def _resolve_relationships(
 
 
 def _resolve_derived(
-    coll: CollectionDef,
+    derived: DerivedDef | None,
     relationships: tuple[ResolvedRelationship, ...],
     collections_by_name: dict[str, CollectionDef],
     resolved_fields_by_collection: dict[str, tuple[ResolvedField, ...]],
     *,
     where: str,
 ) -> ResolvedDerivedDef | None:
-    derived = coll.geometry.derived
     if derived is None:
         return None
 
@@ -205,12 +230,19 @@ def _resolve_derived(
                 )
 
             target_collection = collections_by_name[relationship.target]
-            if target_collection.geometry.type not in _LINE_GEOMETRY_TYPES:
+            target_geometry = target_collection.geometry_named(role.geometry)
+            if target_geometry is None:
                 raise DescriptionError(
-                    f"{where}: derived property '{role.name}' targets collection "
-                    f"'{relationship.target}' with geometry type "
-                    f"'{target_collection.geometry.type}' (expected LineString or "
-                    "MultiLineString)"
+                    f"{where}: derived property '{role.name}' reads unknown "
+                    f"geometry '{role.geometry}' on target collection "
+                    f"'{relationship.target}'"
+                )
+            if target_geometry.type not in _LINE_GEOMETRY_TYPES:
+                raise DescriptionError(
+                    f"{where}: derived property '{role.name}' reads geometry "
+                    f"'{role.geometry}' of type '{target_geometry.type}' on "
+                    f"target collection '{relationship.target}' (expected "
+                    "LineString or MultiLineString)"
                 )
             when_field = None
             if role.when is not None:
@@ -237,6 +269,7 @@ def _resolve_derived(
                 ResolvedDerivedRole(
                     property=role.name,
                     target=relationship.target,
+                    target_geometry=role.geometry,
                     when_field=when_field,
                 )
             )
@@ -262,10 +295,11 @@ def _validate_bounds(
         raise DescriptionError(
             f"{where}: bounds declared on untargeted collection '{coll.name}'"
         )
-    if coll.geometry.type not in _LINE_GEOMETRY_TYPES:
+    primary_type = coll.geometry_named(coll.primary_geometry).type
+    if primary_type not in _LINE_GEOMETRY_TYPES:
         raise DescriptionError(
-            f"{where}: bounds requires geometry type LineString or "
-            f"MultiLineString (got '{coll.geometry.type}')"
+            f"{where}: bounds requires primary geometry type LineString or "
+            f"MultiLineString (got '{primary_type}')"
         )
 
 
@@ -278,7 +312,7 @@ def _prepare_collections(dataset: DatasetDef):
         where = f"dataset '{dataset.name}' / collection '{coll.name}'"
         _validate_collection_name(coll.name, where=where)
 
-        # id and geometry are added later by the schema builder.
+        # id and geometry columns are added later by the schema builder.
         seen: set[str] = set()
         resolved_fields: list[ResolvedField] = []
         for fld in coll.fields:
@@ -288,13 +322,8 @@ def _prepare_collections(dataset: DatasetDef):
             resolved_fields.append(_resolve_field(fld, codelists, where=where))
 
         resolved_tuple = tuple(resolved_fields)
-        if coll.outward_identifier:
-            _resolve_dot_path(
-                resolved_tuple,
-                coll.outward_identifier,
-                where=where,
-                kind="outward_identifier",
-            )
+        if coll.id:
+            _validate_id_path(resolved_tuple, coll, where=where)
         for path in coll.server_managed:
             _resolve_dot_path(
                 resolved_tuple,
@@ -345,12 +374,21 @@ def resolve_dataset(dataset: DatasetDef) -> ResolvedDataset:
             collection_names,
             where=prepared.where,
         )
-        resolved_derived = _resolve_derived(
-            prepared.collection,
-            resolved_rels,
-            collections_by_name,
-            resolved_fields_by_collection,
-            where=prepared.where,
+        geometries = tuple(
+            ResolvedGeometry(
+                name=geometry.name,
+                geometry_type=geometry.type,
+                has_z=geometry.has_z,
+                required=geometry.required,
+                derived=_resolve_derived(
+                    geometry.derived,
+                    resolved_rels,
+                    collections_by_name,
+                    resolved_fields_by_collection,
+                    where=f"{prepared.where} / geometry '{geometry.name}'",
+                ),
+            )
+            for geometry in prepared.collection.geometries
         )
         resolved_collections.append(
             ResolvedCollection(
@@ -360,13 +398,13 @@ def resolve_dataset(dataset: DatasetDef) -> ResolvedDataset:
                 description=prepared.collection.description or "",
                 feature_model=prepared.collection.feature_model,
                 bounds=prepared.collection.bounds,
-                geometry_type=prepared.collection.geometry.type,
-                has_z=prepared.collection.geometry.has_z,
-                geometry_required=prepared.collection.geometry.required,
+                geometries=geometries,
+                primary_geometry=prepared.collection.primary_geometry,
                 fields=prepared.fields,
                 relationships=resolved_rels,
-                derived=resolved_derived,
-                outward_identifier_path=prepared.collection.outward_identifier,
+                id_path=tuple(prepared.collection.id.split("."))
+                if prepared.collection.id
+                else None,
                 server_managed_paths=dict(prepared.collection.server_managed),
             )
         )

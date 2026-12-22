@@ -23,7 +23,7 @@ from geocomponents.descriptions.models import DatasetDef
 from geocomponents.gateway.mounter import build_gateway
 from geocomponents.schema.build import build_schema_plan
 
-ITEMS = "/datasets/EksempelDatasett/ogc_api/collections/with_oi/items"
+ITEMS = "/datasets/EksempelDatasett/ogc_api/collections/with_id/items"
 CRS84 = "http://www.opengis.net/def/crs/OGC/1.3/CRS84"
 STORAGE_CRS = "http://www.opengis.net/def/crs/EPSG/0/25832"
 
@@ -153,3 +153,36 @@ def test_storage_coordinates_without_content_crs_are_rejected(client):
         "code": "NoApplicableCode",
         "description": "geometry coordinates are not valid in EPSG:4326",
     }
+
+
+def _to_storage(points):
+    return [approx(list(TO_STORAGE.transform(*p)), abs=1e-3) for p in points]
+
+
+def test_every_geometry_of_a_collection_is_reprojected(client):
+    items = "/datasets/EksempelDatasett/ogc_api/collections/multi_geometry/items"
+    ring = [[10.0, 60.0], [10.002, 60.0], [10.0, 60.001], [10.0, 60.0]]
+    position = [10.001, 60.0005]
+    feature = {
+        "type": "Feature",
+        "geometry": {"type": "MultiPolygon", "coordinates": [[ring]]},
+        "properties": {
+            "line": {"type": "MultiLineString", "coordinates": [CRS84_LINE]},
+            "position": {"type": "Point", "coordinates": position},
+        },
+    }
+    response = client.post(items, content=json.dumps(feature), headers=_headers())
+    assert response.status_code == HTTPStatus.CREATED
+    fid = response.headers["Location"].rsplit("/", 1)[-1]
+
+    stored = client.get(f"{items}/{fid}?f=json&crs={STORAGE_CRS}").json()
+
+    assert (
+        stored["geometry"],
+        stored["properties"]["line"],
+        stored["properties"]["position"],
+    ) == (
+        {"type": "MultiPolygon", "coordinates": [[_to_storage(ring)]]},
+        {"type": "MultiLineString", "coordinates": [_to_storage(CRS84_LINE)]},
+        {"type": "Point", "coordinates": _to_storage([position])[0]},
+    )

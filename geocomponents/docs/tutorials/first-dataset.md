@@ -19,8 +19,9 @@ name: places
 srid: 4326
 collections:
   - name: points_of_interest
-    geometry:
-      type: Point
+    geometries:
+      - name: position
+        type: Point
     fields:
       - name: name
         type: string

@@ -19,11 +19,14 @@ import pytest
 from conftest import _schema_conn
 from fixtures.collection_cases import (
     COLLECTION_CASES,
+    PLAIN,
     SIMPLE_CASES,
+    SIMPLE_DATASET,
     TOPOLOGY_CASES,
+    WITH_ID,
     CollectionCase,
 )
-from fixtures.features import _GEOM, _OMIT_GEOMETRY, _field_value, _sample_feature
+from fixtures.features import GEOM, OMIT_GEOMETRY, field_value, sample_feature
 from fixtures.schema_examples import (
     expected_logical_schema,
     schema_example_description,
@@ -54,7 +57,7 @@ def test_logical_schema_of_simple_collection(db, simple_description):
     )
     with _schema_conn(db, build_schema_plan(dataset)) as conn:
         schema = conn.execute(
-            "select ogc.schema(%s, 'with_oi')",
+            "select ogc.schema(%s, 'with_id')",
             (dataset.name,),
         ).fetchone()[0]
     assert schema == expected_logical_schema()
@@ -127,9 +130,6 @@ def _collection(datasets, dataset_name, collection_name):
     raise AssertionError(f"missing collection {dataset_name}.{collection_name}")
 
 
-# ===========================================================================
-# Generic (derived from the descriptions)
-# ===========================================================================
 @pytest.mark.parametrize(
     "case", COLLECTION_CASES, ids=[case.id for case in COLLECTION_CASES]
 )
@@ -155,16 +155,18 @@ def test_with_matched_toggles_numbermatched(case: CollectionCase, conn):
 
 
 # TODO: Use one explicit model for PATCH; picking fields by position hides
-# server-managed and outward-identifier behavior.
+# server-managed behavior.
 @pytest.mark.parametrize("case", SIMPLE_CASES, ids=[case.id for case in SIMPLE_CASES])
 def test_simple_collections_support_full_crud_roundtrip(case: CollectionCase, conn):
     with conn.cursor() as cur:
         coll = case.collection
-        writable = [f for f in coll.fields if not f.auto_increment]
+        writable = [
+            f for f in coll.fields if not coll.id_path or f.name != coll.id_path[0]
+        ]
         witness, changed = writable[:2] if len(writable) >= 2 else (None, None)
-        feat = _sample_feature(
+        feat = sample_feature(
             coll,
-            properties={witness.name: _field_value(witness)} if witness else None,
+            properties={witness.name: field_value(witness)} if witness else None,
         )
         fid = _create(cur, case.dataset, coll.name, feat)
 
@@ -180,14 +182,12 @@ def test_simple_collections_support_full_crud_roundtrip(case: CollectionCase, co
                     case.dataset,
                     coll.name,
                     fid,
-                    json.dumps(
-                        {"properties": {changed.name: _field_value(changed, 1)}}
-                    ),
+                    json.dumps({"properties": {changed.name: field_value(changed, 1)}}),
                 ),
             )
             props = _item(cur, case.dataset, coll.name, fid)["properties"]
-            assert props[changed.name] == _field_value(changed, 1)
-            assert props[witness.name] == _field_value(witness)
+            assert props[changed.name] == field_value(changed, 1)
+            assert props[witness.name] == field_value(witness)
 
         cur.execute(
             "select ogc.feature_delete(%s,%s,%s)", (case.dataset, coll.name, fid)
@@ -210,7 +210,7 @@ def test_topology_collections_reject_writes_at_the_db(case: CollectionCase, conn
                     op,
                     case.dataset,
                     coll.name,
-                    _sample_feature(coll),
+                    sample_feature(coll),
                 )
             assert excinfo.value.sqlstate == "P0001"
         # Reads still work.
@@ -218,86 +218,86 @@ def test_topology_collections_reject_writes_at_the_db(case: CollectionCase, conn
 
 
 def test_create_without_geometry_is_rejected(datasets, conn):
-    coll = _collection(datasets, "cadastre", "parcels")
-    feature = _sample_feature(coll, geometry=_OMIT_GEOMETRY)
+    coll = _collection(datasets, SIMPLE_DATASET, PLAIN)
+    feature = sample_feature(coll, geometry=OMIT_GEOMETRY)
 
     with conn.cursor() as cur, pytest.raises(psycopg.errors.RaiseException) as excinfo:
         # autocommit: the failed statement is its own transaction.
-        _create(cur, "cadastre", "parcels", feature)
+        _create(cur, SIMPLE_DATASET, PLAIN, feature)
 
     assert excinfo.value.sqlstate == "P0001"
 
 
 def test_create_with_null_geometry_is_rejected(datasets, conn):
-    coll = _collection(datasets, "cadastre", "parcels")
-    feature = _sample_feature(coll, geometry=None)
+    coll = _collection(datasets, SIMPLE_DATASET, PLAIN)
+    feature = sample_feature(coll, geometry=None)
 
     with conn.cursor() as cur, pytest.raises(psycopg.errors.RaiseException) as excinfo:
-        _create(cur, "cadastre", "parcels", feature)
+        _create(cur, SIMPLE_DATASET, PLAIN, feature)
 
     assert excinfo.value.sqlstate == "P0001"
 
 
 def test_create_with_invalid_geometry_payload_is_rejected(datasets, conn):
-    coll = _collection(datasets, "cadastre", "parcels")
-    feature = _sample_feature(coll, geometry="nonsense")
+    coll = _collection(datasets, SIMPLE_DATASET, PLAIN)
+    feature = sample_feature(coll, geometry="nonsense")
 
     with conn.cursor() as cur, pytest.raises(psycopg.errors.RaiseException) as excinfo:
-        _create(cur, "cadastre", "parcels", feature)
+        _create(cur, SIMPLE_DATASET, PLAIN, feature)
 
     assert excinfo.value.sqlstate == "P0001"
 
 
 def test_replace_without_geometry_is_rejected(datasets, conn):
-    coll = _collection(datasets, "cadastre", "parcels")
+    coll = _collection(datasets, SIMPLE_DATASET, PLAIN)
 
     with conn.cursor() as cur, pytest.raises(psycopg.errors.RaiseException) as excinfo:
-        fid = _create(cur, "cadastre", "parcels", _sample_feature(coll))
-        replacement = _sample_feature(
+        fid = _create(cur, SIMPLE_DATASET, PLAIN, sample_feature(coll))
+        replacement = sample_feature(
             coll,
-            geometry=_OMIT_GEOMETRY,
-            properties={"label": "replaced"},
+            geometry=OMIT_GEOMETRY,
+            properties={"feltØ": "replaced"},
         )
-        _replace(cur, "cadastre", "parcels", fid, replacement)
+        _replace(cur, SIMPLE_DATASET, PLAIN, fid, replacement)
 
     assert excinfo.value.sqlstate == "P0001"
 
 
 def test_update_without_geometry_keeps_existing_geometry(datasets, conn):
-    coll = _collection(datasets, "cadastre", "parcels")
+    coll = _collection(datasets, SIMPLE_DATASET, PLAIN)
 
     with conn.cursor() as cur:
-        fid = _create(cur, "cadastre", "parcels", _sample_feature(coll))
-        before = _item(cur, "cadastre", "parcels", fid)
+        fid = _create(cur, SIMPLE_DATASET, PLAIN, sample_feature(coll))
+        before = _item(cur, SIMPLE_DATASET, PLAIN, fid)
         assert before is not None
 
         _update(
             cur,
-            "cadastre",
-            "parcels",
+            SIMPLE_DATASET,
+            PLAIN,
             fid,
-            {"properties": {"label": "patched-without-geometry"}},
+            {"properties": {"feltØ": "patched-without-geometry"}},
         )
 
-        after = _item(cur, "cadastre", "parcels", fid)
+        after = _item(cur, SIMPLE_DATASET, PLAIN, fid)
         assert after is not None
         assert after["geometry"] == before["geometry"]
-        assert after["properties"]["label"] == "patched-without-geometry"
+        assert after["properties"]["feltØ"] == "patched-without-geometry"
 
 
 def test_update_with_null_geometry_is_rejected(datasets, conn):
-    coll = _collection(datasets, "cadastre", "parcels")
+    coll = _collection(datasets, SIMPLE_DATASET, PLAIN)
 
     with conn.cursor() as cur, pytest.raises(psycopg.errors.RaiseException) as excinfo:
-        fid = _create(cur, "cadastre", "parcels", _sample_feature(coll))
+        fid = _create(cur, SIMPLE_DATASET, PLAIN, sample_feature(coll))
         _update(
             cur,
-            "cadastre",
-            "parcels",
+            SIMPLE_DATASET,
+            PLAIN,
             fid,
             {
                 "geometry": None,
-                "properties": {"label": "patched-null-geometry"},
+                "properties": {"feltØ": "patched-null-geometry"},
             },
         )
 
@@ -305,34 +305,27 @@ def test_update_with_null_geometry_is_rejected(datasets, conn):
 
 
 # ===========================================================================
-# Fixed golden (the example dataset)
+# Fixed golden (the simple fixture)
 # ===========================================================================
-def test_golden_parcels_feature_shape(conn):
+def test_golden_plain_feature_shape(conn):
+    properties = {"feltØ": "G1", "egenskaper": {"verdiÅ": 5}}
     with conn.cursor() as cur:
         fid = _create(
             cur,
-            "cadastre",
-            "parcels",
+            SIMPLE_DATASET,
+            PLAIN,
             {
                 "type": "Feature",
-                "geometry": _GEOM["MultiPolygon"],
-                "properties": {
-                    "label": "G1",
-                    "municipality": "0101",
-                    "status": "active",
-                    "area_m2": 5.0,
-                },
+                "geometry": GEOM["LineString"],
+                "properties": properties,
             },
         )
-        feat = _item(cur, "cadastre", "parcels", fid)
-        assert feat["geometry"]["type"] == "MultiPolygon"
-        assert set(feat["properties"]) == {
-            "label",
-            "municipality",
-            "status",
-            "area_m2",
-        }
-        cur.execute("select ogc.feature_delete(%s,%s,%s)", ("cadastre", "parcels", fid))
+        feat = _item(cur, SIMPLE_DATASET, PLAIN, fid)
+        assert (feat["geometry"], feat["properties"]) == (
+            GEOM["LineString"],
+            properties,
+        )
+        _delete(cur, SIMPLE_DATASET, PLAIN, fid)
 
 
 @pytest.mark.parametrize("operation", ["create", "replace", "update"])
@@ -340,26 +333,23 @@ def test_declared_string_length_is_enforced(conn, operation):
     with conn.cursor() as cur:
         feature = {
             "type": "Feature",
-            "geometry": _GEOM["MultiPolygon"],
-            "properties": {"label": "G1", "municipality": "1234"},
+            "geometry": GEOM["LineString"],
+            "properties": {"label": "1234", "identification": {}},
         }
-        fid = _create(cur, "cadastre", "parcels", feature)
-        feature["properties"]["municipality"] = "12345"
-        with pytest.raises(psycopg.Error, match=r"municipality.*max_length"):
+        fid = _create(cur, SIMPLE_DATASET, WITH_ID, feature)
+        feature["properties"]["label"] = "12345"
+        with pytest.raises(psycopg.Error, match=r"label.*max_length"):
             if operation == "create":
-                _create(cur, "cadastre", "parcels", feature)
+                _create(cur, SIMPLE_DATASET, WITH_ID, feature)
             elif operation == "replace":
-                _replace(cur, "cadastre", "parcels", fid, feature)
+                _replace(cur, SIMPLE_DATASET, WITH_ID, fid, feature)
             else:
                 _update(
                     cur,
-                    "cadastre",
-                    "parcels",
+                    SIMPLE_DATASET,
+                    WITH_ID,
                     fid,
-                    {"properties": {"municipality": "12345"}},
+                    {"properties": {"label": "12345"}},
                 )
-        assert (
-            _item(cur, "cadastre", "parcels", fid)["properties"]["municipality"]
-            == "1234"
-        )
-        _delete(cur, "cadastre", "parcels", fid)
+        assert _item(cur, SIMPLE_DATASET, WITH_ID, fid)["properties"]["label"] == "1234"
+        _delete(cur, SIMPLE_DATASET, WITH_ID, fid)

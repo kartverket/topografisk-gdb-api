@@ -5,6 +5,8 @@ from pathlib import Path
 
 import pytest
 import yaml
+from fixtures.description_cache import resolved_dataset
+from fixtures.schema_examples import schema_example_description
 from pydantic import ValidationError
 
 from geocomponents.descriptions.loader import (
@@ -17,6 +19,8 @@ from geocomponents.descriptions.models import (
     DatasetDef,
     FieldDef,
     RelationshipDef,
+    ResolvedField,
+    ResolvedGeometry,
 )
 from geocomponents.schema.build import build_schema_plan
 
@@ -89,6 +93,13 @@ def _topology_fixture_raw() -> dict:
     return yaml.safe_load(TOPOLOGY_FIXTURE.read_text(encoding="utf-8"))
 
 
+def _role(name: str, *, when: str | None = None) -> dict:
+    role = {"name": name, "geometry": "line"}
+    if when is not None:
+        role["when"] = when
+    return role
+
+
 def _with_surface_derived(
     one_of: list[list[object]],
     *,
@@ -102,7 +113,7 @@ def _with_surface_derived(
         derived["areas"] = areas
     if holes is not None:
         derived["holes"] = holes
-    surface["geometry"]["derived"] = derived
+    surface["geometries"][0]["derived"] = derived
     return raw
 
 
@@ -123,7 +134,7 @@ def _with_target_geometry(
         coll for coll in raw["collections"] if coll["name"] == collection_name
     )
     if geometry_type is not None:
-        target["geometry"]["type"] = geometry_type
+        target["geometries"][0]["type"] = geometry_type
     return raw
 
 
@@ -153,7 +164,7 @@ def _with_geometry_extra_key(collection_name: str, key: str, value) -> dict:
     target = next(
         coll for coll in raw["collections"] if coll["name"] == collection_name
     )
-    target["geometry"][key] = value
+    target["geometries"][0][key] = value
     return raw
 
 
@@ -180,8 +191,8 @@ def _without_derived_shape(collection_name: str) -> dict:
     collection = next(
         coll for coll in raw["collections"] if coll["name"] == collection_name
     )
-    del collection["geometry"]["derived"]["areas"]
-    del collection["geometry"]["derived"]["holes"]
+    del collection["geometries"][0]["derived"]["areas"]
+    del collection["geometries"][0]["derived"]["holes"]
     return raw
 
 
@@ -189,7 +200,7 @@ DERIVED_RESOLVE_CASES = [
     DerivedResolveCase(
         "areas-one-and-holes-allowed-resolve",
         _with_surface_derived(
-            [["boundedByOuter", "boundedByShared"]],
+            [[_role("boundedByOuter"), _role("boundedByShared")]],
             areas="one",
             holes="allowed",
         ),
@@ -208,7 +219,7 @@ DERIVED_RESOLVE_CASES = [
     DerivedResolveCase(
         "areas-many-and-holes-forbidden-resolve",
         _with_surface_derived(
-            [["boundedByOuter", "boundedByShared"]],
+            [[_role("boundedByOuter"), _role("boundedByShared")]],
             areas="many",
             holes="forbidden",
         ),
@@ -262,7 +273,7 @@ DERIVED_REJECT_CASES = [
     ),
     DerivedRejectCase(
         "undeclared-property-is-rejected",
-        _with_surface_derived([["boundedByGhost", "boundedByShared"]]),
+        _with_surface_derived([[_role("boundedByGhost"), _role("boundedByShared")]]),
         "boundedByGhost",
     ),
     DerivedRejectCase(
@@ -270,8 +281,8 @@ DERIVED_REJECT_CASES = [
         _with_surface_derived(
             [
                 [
-                    {"name": "boundedByConditional", "when": "missing_flag"},
-                    "boundedByShared",
+                    _role("boundedByConditional", when="missing_flag"),
+                    _role("boundedByShared"),
                 ]
             ]
         ),
@@ -379,14 +390,15 @@ EXTRA_KEY_REJECT_CASES = [
 def _derived_shape(
     coll,
 ) -> tuple[str, str, tuple[tuple[tuple[str, str, str | None], ...], ...]] | None:
-    if coll.derived is None:
+    derived = coll.geometry(coll.primary_geometry).derived
+    if derived is None:
         return None
     return (
-        coll.derived.areas.value,
-        coll.derived.holes.value,
+        derived.areas.value,
+        derived.holes.value,
         tuple(
             tuple((role.property, role.target, role.when_field) for role in alternative)
-            for alternative in coll.derived.one_of
+            for alternative in derived.one_of
         ),
     )
 
@@ -417,70 +429,40 @@ def test_unknown_description_keys_are_rejected(case):
         DatasetDef.model_validate(case.raw)
 
 
-def test_string_length_and_codelist_resolve_to_sql_types():
-    cad = next(d for d in load_resolved_datasets(DESCRIPTIONS) if d.name == "cadastre")
-    parcels = next(c for c in cad.collections if c.name == "parcels")
-    by_name = {f.name: f for f in parcels.fields}
-    assert by_name["municipality"].sql_type == "varchar(4)"
-    assert by_name["status"].sql_type == "text"  # codelist -> text
-    assert by_name["status"].codelist == "parcel_status"
+def test_string_length_and_codelist_resolve_to_sql_types(simple_description):
+    description = schema_example_description(simple_description)
+    with_id = resolve_dataset(DatasetDef.model_validate(description)).collections[0]
+    by_name = {f.name: f for f in with_id.fields}
+    assert (
+        by_name["label"].sql_type,
+        by_name["status"].sql_type,  # codelist -> text
+        by_name["status"].codelist,
+    ) == ("varchar(4)", "text", "status")
 
 
 def test_relationship_resolves_to_target_collection():
-    cad = next(d for d in load_resolved_datasets(DESCRIPTIONS) if d.name == "cadastre")
-    buildings = next(c for c in cad.collections if c.name == "buildings")
-    assert [(r.property, r.target) for r in buildings.relationships] == [
-        ("parcel", "parcels")
+    surface2 = next(
+        c for c in resolved_dataset("topology").collections if c.name == "surface2"
+    )
+    assert [(r.property, r.target) for r in surface2.relationships] == [
+        ("boundedByOuter", "border1")
     ]
 
 
-def test_relationship_to_unknown_collection_raises():
-    dataset = DatasetDef.model_validate(
-        {
-            "name": "x",
-            "srid": 4326,
-            "collections": [
-                {"name": "c", "relationships": [{"property": "r", "target": "ghost"}]}
-            ],
-        }
-    )
+def test_relationship_to_unknown_collection_raises(simple_description):
+    simple_description["collections"][0]["relationships"] = [
+        {"property": "r", "target": "ghost"}
+    ]
     with pytest.raises(DescriptionError, match="unknown collection 'ghost'"):
-        resolve_dataset(dataset)
+        resolve_dataset(DatasetDef.model_validate(simple_description))
 
 
 @pytest.mark.parametrize("geometry_type", ["LineString", "Point"])
-def test_footprint_derived_geometry_requires_multipolygon(geometry_type, tmp_path):
-    path = tmp_path / "bad-derived.yaml"
-    path.write_text(
-        yaml.safe_dump(
-            {
-                "name": "x",
-                "srid": 4326,
-                "collections": [
-                    {
-                        "name": "surface",
-                        "geometry": {
-                            "type": geometry_type,
-                            "derived": {
-                                "rule": "footprint",
-                                "areas": "one",
-                                "holes": "allowed",
-                                "one_of": [["boundedByOuter"]],
-                            },
-                        },
-                        "relationships": [
-                            {"property": "boundedByOuter", "target": "border"}
-                        ],
-                    },
-                    {"name": "border", "geometry": {"type": "LineString"}},
-                ],
-            }
-        ),
-        encoding="utf-8",
-    )
-
-    with pytest.raises(DescriptionError, match="MultiPolygon"):
-        load_dataset(path)
+def test_footprint_derived_geometry_requires_multipolygon(geometry_type):
+    raw = _topology_fixture_raw()
+    raw["collections"][0]["geometries"][0]["type"] = geometry_type
+    with pytest.raises(ValidationError, match="MultiPolygon"):
+        DatasetDef.model_validate(raw)
 
 
 @pytest.mark.parametrize("case", DERIVED_RESOLVE_CASES, ids=lambda case: case.id)
@@ -503,14 +485,9 @@ def test_collection_derived_rejects_invalid_resolution(case):
 
 
 @pytest.mark.parametrize("case", COLLECTION_NAME_CASES, ids=lambda case: case.id)
-def test_collection_name_reserves_generated_table_names(case):
-    dataset = DatasetDef.model_validate(
-        {
-            "name": "x",
-            "srid": 4326,
-            "collections": [{"name": case.collection_name}],
-        }
-    )
+def test_collection_name_reserves_generated_table_names(case, simple_description):
+    simple_description["collections"][1]["name"] = case.collection_name
+    dataset = DatasetDef.model_validate(simple_description)
     expectation = (
         pytest.raises(DescriptionError, match=case.error_fragment)
         if case.error_fragment is not None
@@ -520,7 +497,7 @@ def test_collection_name_reserves_generated_table_names(case):
         resolve_dataset(dataset)
 
 
-def test_existing_descriptions_still_resolve_with_reserved_name_guard():
+def test_example_descriptions_still_resolve():
     datasets = load_resolved_datasets(DESCRIPTIONS)
     assert datasets
 
@@ -538,62 +515,19 @@ def test_topology_fixture_resolves_with_bounds_and_strict_models():
     ]
 
 
-def test_feature_model_and_processes_resolve():
-    cad = next(d for d in load_resolved_datasets(DESCRIPTIONS) if d.name == "cadastre")
-    assert cad.processes == ("hello",)
-    by_name = {c.name: c for c in cad.collections}
-    assert by_name["parcels"].feature_model == "simple"
-    assert by_name["parcels"].supports_crud is True
-    assert by_name["blocks"].feature_model == "topology"
-    assert by_name["blocks"].supports_crud is False
-
-
-def test_fkb_bane_dataset_resolves_expected_geometry():
-    fkb_bane = next(
-        d for d in load_resolved_datasets(DESCRIPTIONS) if d.name == "fkb_bane"
+def test_feature_model_and_processes_resolve(simple_description):
+    simple_description["processes"] = ["hello"]
+    simple = resolve_dataset(DatasetDef.model_validate(simple_description))
+    note = next(
+        c for c in resolved_dataset("topology").collections if c.name == "NotatÅ"
     )
-    assert [coll.name for coll in fkb_bane.collections] == [
-        "jernbaneplattformkant",
-        "spormidt",
-    ]
-    assert fkb_bane.srid == 5973
-
-    for coll in fkb_bane.collections:
-        assert coll.geometry_type == "MultiLineString"
-        assert coll.has_z is True
-
-
-def test_bygning_dataset_resolves_expected_geometry():
-    bygning = next(
-        d for d in load_resolved_datasets(DESCRIPTIONS) if d.name == "bygning"
-    )
-    assert [coll.name for coll in bygning.collections] == [
-        "bygning",
-        "bygning_omrade",
-        "bygning_senterlinje",
-        "bygning_posisjon",
-    ]
-    assert bygning.srid == 5972
-
-    linework = next(coll for coll in bygning.collections if coll.name == "bygning")
-    assert linework.geometry_type == "MultiLineString"
-    assert linework.has_z is True
-
-    area = next(coll for coll in bygning.collections if coll.name == "bygning_omrade")
-    assert area.geometry_type == "MultiPolygon"
-    assert area.has_z is True
-
-    centerline = next(
-        coll for coll in bygning.collections if coll.name == "bygning_senterlinje"
-    )
-    assert centerline.geometry_type == "MultiLineString"
-    assert centerline.has_z is True
-
-    position = next(
-        coll for coll in bygning.collections if coll.name == "bygning_posisjon"
-    )
-    assert position.geometry_type == "Point"
-    assert position.has_z is True
+    assert (
+        simple.processes,
+        simple.collections[0].feature_model,
+        simple.collections[0].supports_crud,
+        note.feature_model,
+        note.supports_crud,
+    ) == (("hello",), "simple", True, "topology", False)
 
 
 def test_unknown_process_raises_clear_error():
@@ -610,10 +544,10 @@ def test_unknown_process_raises_clear_error():
 @pytest.mark.parametrize(
     "bad_name",
     [
-        "fkb-bane",  # hyphen (reviewer's flagship example)
-        "FKB Bane",  # spaces
+        "my-dataset",  # hyphen
+        "My Dataset",  # spaces
         "éclair",  # letters outside the supported Norwegian set
-        "1cadastre",  # leading digit
+        "1dataset",  # leading digit
         "",  # empty
         "a" * 41,  # over 40 bytes
         "æ" * 21,  # 42 UTF-8 bytes
@@ -631,7 +565,7 @@ def test_relationship_target_rejects_invalid_sql_identifier():
     parse time names the field ('target') in the error, versus the resolver's
     less-specific 'unknown collection X'."""
     with pytest.raises(ValidationError):
-        RelationshipDef.model_validate({"property": "r", "target": "fkb-bane"})
+        RelationshipDef.model_validate({"property": "r", "target": "my-dataset"})
 
 
 @pytest.mark.parametrize(
@@ -639,7 +573,7 @@ def test_relationship_target_rejects_invalid_sql_identifier():
     [
         "a",
         "_x",
-        "cadastre",
+        "dataset",
         "arealressurs_grense",
         "ArealressursGrense",
         "datafangstmetodeHøyde",
@@ -653,23 +587,11 @@ def test_legal_name_preserves_original_spelling(good_name):
     assert ds.name == good_name
 
 
-def test_legal_name_propagates_through_nested_models():
-    """The constraint must apply to nested lists of models: a bad ``FieldDef``
-    name inside an otherwise valid dataset should be caught at the outer
-    parse, not silently accepted."""
-    with pytest.raises(ValidationError):
-        DatasetDef.model_validate(
-            {
-                "name": "ok",
-                "srid": 4326,
-                "collections": [
-                    {
-                        "name": "ok_coll",
-                        "fields": [{"name": "bad-field", "type": "string"}],
-                    }
-                ],
-            }
-        )
+def test_legal_name_propagates_through_nested_models(simple_description):
+    """A bad nested ``FieldDef`` name is caught at the outer parse."""
+    simple_description["collections"][1]["fields"][0]["name"] = "bad-field"
+    with pytest.raises(ValidationError, match="bad-field"):
+        DatasetDef.model_validate(simple_description)
 
 
 def test_legal_name_surfaces_via_file_loader(tmp_path):
@@ -677,7 +599,7 @@ def test_legal_name_surfaces_via_file_loader(tmp_path):
     ``model_validate``. ``load_dataset`` wraps ``ValidationError`` as
     ``DescriptionError``."""
     p = tmp_path / "d.yaml"
-    p.write_text("name: fkb-bane\ncollections: []\n", encoding="utf-8")
+    p.write_text("name: my-dataset\ncollections: []\n", encoding="utf-8")
     with pytest.raises(DescriptionError):
         load_dataset(p)
 
@@ -710,13 +632,13 @@ def test_same_nested_field_name_is_allowed_in_different_objects(simple_descripti
 
 def test_collection_and_process_names_share_the_api_namespace(simple_description):
     simple_description["processes"] = ["hello"]
-    simple_description["collections"].append({"name": "Hello"})
+    simple_description["collections"][1]["name"] = "Hello"
     with pytest.raises(ValidationError, match="conflict"):
         DatasetDef.model_validate(simple_description)
 
 
 def test_collection_names_differing_only_in_case_are_rejected(simple_description):
-    simple_description["collections"].append({"name": "nårwegiænøbject"})
+    simple_description["collections"][0]["name"] = "nårwegiænøbject"
     with pytest.raises(ValidationError, match="conflict"):
         DatasetDef.model_validate(simple_description)
 
@@ -743,211 +665,93 @@ def test_dataset_names_are_unique_across_files_ignoring_case(tmp_path):
 # --------------------------------------------------------------------------
 
 
-def _dataset_with_object_field(extra_collection_keys=None):
-    """Helper: dataset with a single collection containing an object field."""
-    coll = {
-        "name": "c",
-        "fields": [
-            {
-                "name": "kvalitet",
-                "type": "object",
-                "fields": [
-                    {"name": "datafangstmetode", "type": "string"},
-                    {"name": "noyaktighet", "type": "integer"},
-                ],
-            }
-        ],
-    }
-    if extra_collection_keys:
-        coll.update(extra_collection_keys)
-    return DatasetDef.model_validate({"name": "x", "srid": 4326, "collections": [coll]})
-
-
-def test_object_field_resolves_to_jsonb_with_sub_fields():
-    ds = resolve_dataset(_dataset_with_object_field())
-    coll = ds.collections[0]
-    kvalitet = next(f for f in coll.fields if f.name == "kvalitet")
-    assert kvalitet.sql_type == "jsonb"
-    assert len(kvalitet.sub_fields) == 2
-    assert kvalitet.sub_fields[0].name == "datafangstmetode"
-    assert kvalitet.sub_fields[0].sql_type == "text"
-    assert kvalitet.sub_fields[1].name == "noyaktighet"
-    assert kvalitet.sub_fields[1].sql_type == "integer"
-
-
-def test_depth2_nesting_resolves_correctly():
-    dataset = DatasetDef.model_validate(
-        {
-            "name": "x",
-            "srid": 4326,
-            "collections": [
-                {
-                    "name": "c",
-                    "fields": [
-                        {
-                            "name": "outer",
-                            "type": "object",
-                            "fields": [
-                                {
-                                    "name": "inner",
-                                    "type": "object",
-                                    "fields": [{"name": "leaf", "type": "string"}],
-                                }
-                            ],
-                        }
-                    ],
-                }
-            ],
-        }
+def test_object_field_resolves_to_jsonb_with_sub_fields(simple_dataset):
+    assert simple_dataset.collections[1].fields == (
+        ResolvedField("feltØ", "text", indexable=True),
+        ResolvedField(
+            "egenskaper",
+            "jsonb",
+            sub_fields=(ResolvedField("verdiÅ", "integer", indexable=True),),
+        ),
     )
-    ds = resolve_dataset(dataset)
-    outer = ds.collections[0].fields[0]
-    assert outer.sql_type == "jsonb"
-    inner = outer.sub_fields[0]
-    assert inner.sql_type == "jsonb"
-    leaf = inner.sub_fields[0]
-    assert leaf.sql_type == "text"
 
 
-def test_indexable_propagates_to_resolved_field():
-    dataset = DatasetDef.model_validate(
+def test_depth2_nesting_resolves_correctly(simple_description):
+    simple_description["collections"][1]["fields"][1]["fields"] = [
         {
-            "name": "x",
-            "srid": 4326,
-            "collections": [
-                {
-                    "name": "c",
-                    "fields": [
-                        {"name": "lokalid", "type": "string", "indexable": True}
-                    ],
-                }
-            ],
+            "name": "inner",
+            "type": "object",
+            "fields": [{"name": "leaf", "type": "string"}],
         }
+    ]
+    dataset = resolve_dataset(DatasetDef.model_validate(simple_description))
+    assert dataset.collections[1].fields[1] == ResolvedField(
+        "egenskaper",
+        "jsonb",
+        sub_fields=(
+            ResolvedField(
+                "inner", "jsonb", sub_fields=(ResolvedField("leaf", "text"),)
+            ),
+        ),
     )
-    ds = resolve_dataset(dataset)
-    assert ds.collections[0].fields[0].indexable is True
 
 
-def test_error_message_contains_full_path_for_nested_bad_type():
+def test_error_message_contains_full_path_for_nested_bad_type(simple_description):
     """Resolution errors name the full sub-field path."""
-    dataset = DatasetDef.model_validate(
-        {
-            "name": "myds",
-            "srid": 4326,
-            "collections": [
-                {
-                    "name": "mycoll",
-                    "fields": [
-                        {
-                            "name": "kvalitet",
-                            "type": "object",
-                            "fields": [{"name": "method", "type": "no_such_type"}],
-                        }
-                    ],
-                }
-            ],
-        }
-    )
-    with pytest.raises(DescriptionError, match="kvalitet"):
-        resolve_dataset(dataset)
+    simple_description["collections"][1]["fields"][1]["fields"][0]["type"] = "nope"
+    with pytest.raises(DescriptionError, match="egenskaper"):
+        resolve_dataset(DatasetDef.model_validate(simple_description))
 
 
-def test_outward_identifier_dot_path_validated_against_fields():
-    """An outward_identifier referencing a non-existent sub-field must raise."""
-    dataset = DatasetDef.model_validate(
-        {
-            "name": "x",
-            "srid": 4326,
-            "collections": [
-                {
-                    "name": "c",
-                    "outward_identifier": "identifikasjon.ghost",
-                    "fields": [
-                        {
-                            "name": "identifikasjon",
-                            "type": "object",
-                            "fields": [{"name": "lokalid", "type": "string"}],
-                        }
-                    ],
-                }
-            ],
-        }
-    )
-    with pytest.raises(DescriptionError, match="outward_identifier"):
-        resolve_dataset(dataset)
+@pytest.mark.parametrize(
+    ("path", "server_managed", "error"),
+    [
+        ("identification.ghost", {}, "segment 'ghost' not found"),
+        ("identification.testid.x", {}, "at most one object deep"),
+        ("identification", {}, "must name a string or uuid field"),
+        ("label", {}, "must name a string or uuid field"),
+        (
+            "identification.testid",
+            {"identification.testid": "timestamp_iso"},
+            "cannot also be server_managed",
+        ),
+    ],
+)
+def test_id_path_must_name_a_plain_string_field(
+    simple_description, path, server_managed, error
+):
+    collection = simple_description["collections"][0]
+    collection["id"] = path
+    collection["server_managed"] = server_managed
+    with pytest.raises(DescriptionError, match=error):
+        resolve_dataset(DatasetDef.model_validate(simple_description))
 
 
-def test_server_managed_dot_path_validated_against_fields():
-    """A server_managed path referencing a non-existent field must raise."""
-    dataset = DatasetDef.model_validate(
-        {
-            "name": "x",
-            "srid": 4326,
-            "collections": [
-                {
-                    "name": "c",
-                    "server_managed": {"does_not_exist.sub": "timestamp_iso"},
-                    "fields": [{"name": "other", "type": "string"}],
-                }
-            ],
-        }
-    )
+def test_server_managed_dot_path_validated_against_fields(simple_description):
+    simple_description["collections"][0]["server_managed"] = {
+        "does_not_exist.sub": "timestamp_iso"
+    }
     with pytest.raises(DescriptionError, match="server_managed"):
-        resolve_dataset(dataset)
+        resolve_dataset(DatasetDef.model_validate(simple_description))
 
 
-def test_outward_identifier_and_server_managed_stored_on_resolved_collection():
-    """Valid declarations must propagate to the resolved collection."""
-    dataset = DatasetDef.model_validate(
-        {
-            "name": "x",
-            "srid": 4326,
-            "collections": [
-                {
-                    "name": "c",
-                    "outward_identifier": "identifikasjon.lokalid",
-                    "server_managed": {
-                        "identifikasjon.lokalid": "outward_identifier",
-                        "identifikasjon.versjonid": "timestamp_iso",
-                    },
-                    "fields": [
-                        {
-                            "name": "identifikasjon",
-                            "type": "object",
-                            "fields": [
-                                {"name": "lokalid", "type": "string"},
-                                {"name": "versjonid", "type": "string"},
-                            ],
-                        }
-                    ],
-                }
-            ],
-        }
+def test_id_path_and_server_managed_stored_on_resolved_collection(
+    simple_description,
+):
+    collection = simple_description["collections"][0]
+    collection["fields"][1]["fields"].append({"name": "version", "type": "string"})
+    collection["server_managed"] = {"identification.version": "timestamp_iso"}
+    resolved = resolve_dataset(DatasetDef.model_validate(simple_description))
+    coll = resolved.collections[0]
+    assert (coll.id_path, coll.server_managed_paths) == (
+        ("identification", "testid"),
+        {"identification.version": "timestamp_iso"},
     )
-    ds = resolve_dataset(dataset)
-    coll = ds.collections[0]
-    assert coll.outward_identifier_path == "identifikasjon.lokalid"
-    assert coll.server_managed_paths["identifikasjon.versjonid"] == "timestamp_iso"
 
 
 # --------------------------------------------------------------------------
 # Loader post-code suspects
 # --------------------------------------------------------------------------
-
-
-def test_codelist_resolves():
-    dataset = DatasetDef.model_validate(
-        {
-            "name": "x",
-            "srid": 4326,
-            "codelists": [{"name": "medium", "values": [{"code": "T"}]}],
-            "collections": [
-                {"name": "c", "fields": [{"name": "f", "codelist": "medium"}]}
-            ],
-        }
-    )
-    ds = resolve_dataset(dataset)
-    assert ds.collections[0].fields[0].codelist == "medium"
 
 
 # --------------------------------------------------------------------------
@@ -976,44 +780,97 @@ def test_field_rejects_no_type_source():
 # --------------------------------------------------------------------------
 
 
-def test_codelist_values_populated_from_declared_codes():
-    """Suspect: codes in ResolvedField.codelist_values must match the codelist
-    declaration order and content."""
-    dataset = DatasetDef.model_validate(
-        {
-            "name": "x",
-            "srid": 4326,
-            "codelists": [
-                {
-                    "name": "surface",
-                    "values": [
-                        {"code": "ASFALT"},
-                        {"code": "GRUS"},
-                        {"code": "STEIN"},
-                    ],
-                }
-            ],
-            "collections": [
-                {"name": "c", "fields": [{"name": "f", "codelist": "surface"}]}
-            ],
-        }
+@pytest.mark.parametrize(
+    ("codes", "expected"),
+    [(["ASFALT", "GRUS", "STEIN"], ("ASFALT", "GRUS", "STEIN")), ([], ())],
+    ids=["declared-order", "no-values"],
+)
+def test_codelist_field_resolves_with_declared_values(
+    simple_description, codes, expected
+):
+    simple_description["codelists"] = [
+        {"name": "surface", "values": [{"code": code} for code in codes]}
+    ]
+    simple_description["collections"][0]["fields"].append(
+        {"name": "dekke", "codelist": "surface"}
     )
-    ds = resolve_dataset(dataset)
-    assert ds.collections[0].fields[0].codelist_values == ("ASFALT", "GRUS", "STEIN")
+    resolved = resolve_dataset(DatasetDef.model_validate(simple_description))
+    assert resolved.collections[0].fields[-1] == ResolvedField(
+        "dekke", "text", codelist="surface", codelist_values=expected
+    )
 
 
-def test_codelist_with_no_values_gives_empty_codelist_values():
-    """Suspect: a codelist with no declared values must not raise; codelist_values
-    must be an empty tuple so downstream callers can check truthiness safely."""
-    dataset = DatasetDef.model_validate(
-        {
-            "name": "x",
-            "srid": 4326,
-            "codelists": [{"name": "empty"}],
-            "collections": [
-                {"name": "c", "fields": [{"name": "f", "codelist": "empty"}]}
-            ],
-        }
+# --------------------------------------------------------------------------
+# Geometries
+# --------------------------------------------------------------------------
+SURFACE_AND_POINT = [
+    {"name": "area", "type": "MultiPolygon", "has_z": True},
+    {"name": "position", "type": "Point", "required": False},
+]
+
+
+def test_collection_without_geometries_is_rejected(simple_description):
+    simple_description["collections"][0].pop("geometries")
+    with pytest.raises(ValidationError, match="geometries"):
+        DatasetDef.model_validate(simple_description)
+
+
+def test_single_geometry_is_primary_without_declaring_it(simple_dataset):
+    collection = simple_dataset.collections[0]
+    assert (collection.geometries, collection.primary_geometry) == (
+        (ResolvedGeometry("line", "LineString"),),
+        "line",
     )
-    ds = resolve_dataset(dataset)
-    assert ds.collections[0].fields[0].codelist_values == ()
+
+
+def test_multiple_geometries_resolve_in_declared_order(simple_description):
+    collection = simple_description["collections"][0]
+    collection["geometries"] = SURFACE_AND_POINT
+    collection["primary_geometry"] = "position"
+    resolved = resolve_dataset(DatasetDef.model_validate(simple_description))
+    assert (
+        resolved.collections[0].geometries,
+        resolved.collections[0].primary_geometry,
+    ) == (
+        (
+            ResolvedGeometry("area", "MultiPolygon", has_z=True),
+            ResolvedGeometry("position", "Point", required=False),
+        ),
+        "position",
+    )
+
+
+@pytest.mark.parametrize(
+    ("primary_geometry", "error"),
+    [
+        (None, "must name its primary_geometry"),
+        ("ghost", "primary_geometry 'ghost' does not exist"),
+    ],
+)
+def test_multiple_geometries_need_a_declared_primary(
+    simple_description, primary_geometry, error
+):
+    collection = simple_description["collections"][0]
+    collection["geometries"] = SURFACE_AND_POINT
+    collection["primary_geometry"] = primary_geometry
+    with pytest.raises(ValidationError, match=error):
+        DatasetDef.model_validate(simple_description)
+
+
+@pytest.mark.parametrize("name", ["label", "LABEL"])
+def test_geometry_names_share_the_property_namespace(simple_description, name):
+    simple_description["collections"][0]["geometries"].append(
+        {"name": name, "type": "Point"}
+    )
+    simple_description["collections"][0]["primary_geometry"] = "line"
+    with pytest.raises(ValidationError, match="conflict"):
+        DatasetDef.model_validate(simple_description)
+
+
+def test_derived_role_must_name_an_existing_target_geometry():
+    raw = _topology_fixture_raw()
+    raw["collections"][0]["geometries"][0]["derived"]["one_of"] = [
+        [{"name": "boundedByOuter", "geometry": "ghost"}]
+    ]
+    with pytest.raises(DescriptionError, match="unknown geometry 'ghost'"):
+        resolve_dataset(DatasetDef.model_validate(raw))
