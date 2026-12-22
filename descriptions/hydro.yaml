@@ -8,8 +8,9 @@ collections:
   - name: rivers
     title: Rivers
     description: River centrelines.
-    geometry:
-      type: MultiLineString
+    geometries:
+      - name: line
+        type: MultiLineString
     fields:
       - name: name
         type: string

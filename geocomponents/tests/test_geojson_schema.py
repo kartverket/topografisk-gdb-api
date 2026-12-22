@@ -12,7 +12,7 @@ def test_logical_schema_maps_to_expected_geojson_feature_schema():
 def test_feature_id_takes_the_schema_of_the_id_role_property():
     logical = {
         "properties": {
-            "fid": {"type": "integer", "x-ogc-role": "id"},
+            "id": {"type": "integer", "x-ogc-role": "id"},
             "geometry": {
                 "format": "geometry-point",
                 "x-ogc-role": "primary-geometry",

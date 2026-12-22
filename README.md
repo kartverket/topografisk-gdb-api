@@ -10,7 +10,7 @@ The project is under development.
 
 ### Repository layout
 
-- [`descriptions/`](descriptions/) — example dataset descriptions for local development and testing.
+- [`descriptions/`](descriptions/) — example dataset descriptions for local development.
 - [`geocomponents/`](geocomponents/) — the engine. Start with its
   [creating your first dataset](geocomponents/docs/tutorials/first-dataset.md) for learning how you can describe a dataset locally; see [Deploying geocomponents to SKIP](geocomponents/docs/how-to-guides/deploy.md) for deployment.
 - [`nibio/`](nibio/) — a NIBIO AR5 database dump with PostGIS topology functions. Not currently used; kept for review during a later topology integration.

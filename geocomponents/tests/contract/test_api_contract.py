@@ -6,14 +6,15 @@ links, PATCH partial update, declared processes. No geocomponents internals are
 touched beyond building the app the way ``serve`` does, so any server exposing
 the same HTTP contract passes.
 
-Generic checks are derived from the descriptions; a couple of fixed golden
-assertions pin the examples.
+Generic checks are derived from the fixture descriptions; a couple of fixed
+golden assertions pin the simple fixture.
 """
 
 from __future__ import annotations
 
 import json
 import uuid
+from dataclasses import replace
 from http import HTTPStatus
 from urllib.parse import quote
 
@@ -23,11 +24,14 @@ from conftest import _schema_conn
 from fixtures.collection_cases import (
     COLLECTION_CASES,
     DATASETS,
+    PLAIN,
     SIMPLE_CASES,
+    SIMPLE_DATASET,
     TOPOLOGY_CASES,
     CollectionCase,
 )
-from fixtures.features import _sample_feature
+from fixtures.description_cache import resolved_dataset
+from fixtures.features import GEOM, sample_feature
 from fixtures.schema_examples import (
     expected_geojson_schema,
     expected_logical_schema,
@@ -43,10 +47,7 @@ from geocomponents.gateway.mounter import build_gateway
 from geocomponents.schema.build import build_schema_plan
 
 BASE_URL = "http://localhost:8000"
-_GEOM_MULTIPOLYGON = {
-    "type": "MultiPolygon",
-    "coordinates": [[[[10, 55], [10, 56], [11, 56], [11, 55], [10, 55]]]],
-}
+PLAIN_PATH = f"/datasets/{SIMPLE_DATASET}/ogc_api/collections/{quote(PLAIN)}"
 
 
 @pytest.fixture
@@ -138,7 +139,7 @@ def test_topology_collection_capability_matches_feature_model(
 ):
     """Simple collections are writable; topology collections reject writes (405)."""
     empty = json.dumps(
-        {"type": "Feature", "geometry": _GEOM_MULTIPOLYGON, "properties": {}}
+        {"type": "Feature", "geometry": GEOM["LineString"], "properties": {}}
     )
     items = f"{_api(case.dataset)}/collections/{case.collection.name}/items"
     opts = client.options(items).headers.get("Allow", "")
@@ -183,7 +184,7 @@ def test_405_on_non_editable_collection_advertises_all_allowed_methods(
     supports in Allow. Both /items and /items/{id} support GET, HEAD, OPTIONS
     regardless of editability."""
     empty = json.dumps(
-        {"type": "Feature", "geometry": _GEOM_MULTIPOLYGON, "properties": {}}
+        {"type": "Feature", "geometry": GEOM["LineString"], "properties": {}}
     )
     items = f"{_api(case.dataset)}/collections/{case.collection.name}/items"
     expected = {"GET", "HEAD", "OPTIONS"}
@@ -234,19 +235,19 @@ def test_openapi_post_items_documents_only_a_geojson_create(client):
     # The create example must describe a GeoJSON Feature with the collection's
     # exact geometry — not an empty schema, and not the CQL2 query-by-POST body
     # (application/json + a 200 FeatureCollection) that pygeoapi bundles in.
-    oas = client.get(f"{_api('cadastre')}/openapi?f=json").json()
-    post = oas["paths"]["/collections/parcels/items"]["post"]
+    oas = client.get(f"{_api(SIMPLE_DATASET)}/openapi?f=json").json()
+    post = oas["paths"][f"/collections/{PLAIN}/items"]["post"]
     assert list(post["requestBody"]["content"]) == ["application/geo+json"]
     assert "200" not in post["responses"] and "201" in post["responses"]
     schema = post["requestBody"]["content"]["application/geo+json"]["schema"]
     assert schema["properties"]["type"]["enum"] == ["Feature"]
     assert schema["properties"]["geometry"]["properties"]["type"]["enum"] == [
-        "MultiPolygon"
+        "LineString"
     ]
     # Swagger builds the request example; the geometry example supplies
     # coordinates it cannot generate.
     example = schema["properties"]["geometry"]["example"]
-    assert example["type"] == "MultiPolygon"
+    assert example["type"] == "LineString"
     assert example["coordinates"]  # non-empty
 
 
@@ -289,7 +290,7 @@ def test_collection_schema_endpoint_describes_the_applied_collection(
     ).json()
     assert feature["properties"]["type"]["enum"] == ["Feature"]
     assert feature["properties"]["geometry"]["properties"]["type"]["enum"] == [
-        case.collection.geometry_type
+        case.collection.geometry(case.collection.primary_geometry).geometry_type
     ]
 
 
@@ -323,7 +324,7 @@ def test_feature_response_validates_against_its_geojson_schema(
     collection_path = f"{_api(case.dataset)}/collections/{case.collection.name}"
     created = client.post(
         f"{collection_path}/items",
-        content=json.dumps(_sample_feature(case.collection)),
+        content=json.dumps(sample_feature(case.collection)),
         headers={"content-type": "application/geo+json"},
     )
     assert created.status_code == HTTPStatus.CREATED, created.text
@@ -336,11 +337,11 @@ def test_feature_response_validates_against_its_geojson_schema(
 
 
 def test_geojson_feature_response_links_to_its_schema(client):
-    collection_path = f"{_api('cadastre')}/collections/parcels"
+    collection_path = PLAIN_PATH
     feature = {
         "type": "Feature",
-        "geometry": _GEOM_MULTIPOLYGON,
-        "properties": {"label": "schema-link"},
+        "geometry": GEOM["LineString"],
+        "properties": {"feltØ": "schema-link"},
     }
     created = client.post(
         f"{collection_path}/items",
@@ -353,7 +354,7 @@ def test_geojson_feature_response_links_to_its_schema(client):
         response = client.get(f"{item_url}?f=json")
         assert response.status_code == HTTPStatus.OK
         assert response.json()["type"] == "Feature"
-        assert response.json()["properties"]["label"] == "schema-link"
+        assert response.json()["properties"]["feltØ"] == "schema-link"
         assert response.headers["Link"] == (
             f"<{BASE_URL}{collection_path}/schema-geojson>; "
             'rel="describedby"; type="application/schema+json"'
@@ -375,7 +376,7 @@ def test_applied_schema_drives_both_endpoints_and_openapi_after_yaml_changes(
     applied = resolve_dataset(DatasetDef.model_validate(simple_description))
     with _schema_conn(db, build_schema_plan(applied)):
         simple_description["collections"][0]["fields"][0]["max_length"] = 20
-        simple_description["collections"][0]["geometry"]["type"] = "Point"
+        simple_description["collections"][0]["geometries"][0]["type"] = "Point"
         simple_description["collections"][0]["fields"].append(
             {"name": "unapplied", "type": "integer", "required": True}
         )
@@ -384,7 +385,7 @@ def test_applied_schema_drives_both_endpoints_and_openapi_after_yaml_changes(
         app = build_gateway([changed], PygeoapiProvider(dsn=db), base_url=BASE_URL)
 
     client = TestClient(app)
-    path = f"{_api(applied.name)}/collections/with_oi"
+    path = f"{_api(applied.name)}/collections/with_id"
     logical = client.get(f"{path}/schema")
     assert logical.status_code == HTTPStatus.OK
     assert logical.headers["content-type"] == "application/schema+json"
@@ -398,7 +399,7 @@ def test_applied_schema_drives_both_endpoints_and_openapi_after_yaml_changes(
     assert geojson.headers["content-type"] == "application/schema+json"
     assert geojson.json() == expected_geojson_schema()
     oas = client.get(f"{_api(applied.name)}/openapi?f=json").json()
-    post = oas["paths"]["/collections/with_oi/items"]["post"]
+    post = oas["paths"]["/collections/with_id/items"]["post"]
     assert post["requestBody"]["content"]["application/geo+json"]["schema"] == (
         expected_geojson_schema()
     )
@@ -414,97 +415,88 @@ def test_applied_schema_drives_both_endpoints_and_openapi_after_yaml_changes(
 def test_missing_applied_collection_prevents_startup(db, simple_description):
     simple_description["name"] = "missing_schema"
     dataset = resolve_dataset(DatasetDef.model_validate(simple_description))
-    with pytest.raises(RuntimeError, match=r"missing_schema\.with_oi"):
+    with pytest.raises(RuntimeError, match=r"missing_schema\.with_id"):
         build_gateway([dataset], PygeoapiProvider(dsn=db), base_url=BASE_URL)
 
 
 def test_cql_filter_is_refused_until_the_db_supports_it(client):
     # Better an honest 400 than silently returning unfiltered results.
-    r = client.get(f"{_api('cadastre')}/collections/parcels/items?filter=label='x'")
+    r = client.get(f"{PLAIN_PATH}/items?filter=feltØ='x'")
     assert r.status_code == HTTPStatus.BAD_REQUEST
 
 
 # ===========================================================================
-# Fixed golden (the example dataset)
+# Fixed golden (the simple fixture)
 # ===========================================================================
-def test_golden_cadastre_crud_and_patch_roundtrip(client):
-    api = _api("cadastre")
+def test_golden_crud_and_patch_roundtrip(client):
     feat = {
         "type": "Feature",
-        "geometry": _GEOM_MULTIPOLYGON,
-        "properties": {"label": "A", "status": "active"},
+        "geometry": GEOM["LineString"],
+        "properties": {"feltØ": "A", "egenskaper": {"verdiÅ": 1}},
     }
 
     r = client.post(
-        f"{api}/collections/parcels/items",
+        f"{PLAIN_PATH}/items",
         content=json.dumps(feat),
         headers={"content-type": "application/geo+json"},
     )
     assert r.status_code == HTTPStatus.CREATED
+    # The collection name is percent-encoded so the header stays ASCII.
+    assert r.headers["Location"].startswith(f"{BASE_URL}{PLAIN_PATH}/items/")
     fid = r.headers["Location"].rstrip("/").split("/")[-1]
 
-    # PATCH changes only 'label'; 'status' is untouched.
+    # PATCH changes only 'feltØ'; 'egenskaper' is untouched.
     r = client.patch(
-        f"{api}/collections/parcels/items/{fid}",
-        content=json.dumps({"properties": {"label": "B"}}),
+        f"{PLAIN_PATH}/items/{fid}",
+        content=json.dumps({"properties": {"feltØ": "B"}}),
         headers={"content-type": "application/geo+json"},
     )
     assert r.status_code == HTTPStatus.NO_CONTENT
-    props = client.get(f"{api}/collections/parcels/items/{fid}?f=json").json()[
-        "properties"
-    ]
-    assert props["label"] == "B"
-    assert props["status"] == "active"
+    props = client.get(f"{PLAIN_PATH}/items/{fid}?f=json").json()["properties"]
+    assert props == {"feltØ": "B", "egenskaper": {"verdiÅ": 1}}
 
+    assert client.delete(f"{PLAIN_PATH}/items/{fid}").status_code == HTTPStatus.OK
     assert (
-        client.delete(f"{api}/collections/parcels/items/{fid}").status_code
-        == HTTPStatus.OK
-    )
-    assert (
-        client.get(f"{api}/collections/parcels/items/{fid}?f=json").status_code
+        client.get(f"{PLAIN_PATH}/items/{fid}?f=json").status_code
         == HTTPStatus.NOT_FOUND
     )
 
 
 def test_golden_bbox_filter(client):
-    api = _api("cadastre")
     feat = {
         "type": "Feature",
-        "geometry": {
-            "type": "MultiPolygon",
-            "coordinates": [[[[40, 10], [40, 11], [41, 11], [41, 10], [40, 10]]]],
-        },
-        "properties": {"label": "far"},
+        "geometry": {"type": "LineString", "coordinates": [[40, 10], [41, 11]]},
+        "properties": {"feltØ": "far"},
     }
     r = client.post(
-        f"{api}/collections/parcels/items",
+        f"{PLAIN_PATH}/items",
         content=json.dumps(feat),
         headers={"content-type": "application/geo+json"},
     )
     fid = r.headers["Location"].rstrip("/").split("/")[-1]
     try:
-        inside = client.get(
-            f"{api}/collections/parcels/items?bbox=39,9,42,12&f=json"
-        ).json()
+        inside = client.get(f"{PLAIN_PATH}/items?bbox=39,9,42,12&f=json").json()
         assert any(f["id"] == fid for f in inside["features"])
-        outside = client.get(
-            f"{api}/collections/parcels/items?bbox=0,0,1,1&f=json"
-        ).json()
+        outside = client.get(f"{PLAIN_PATH}/items?bbox=0,0,1,1&f=json").json()
         assert all(f["id"] != fid for f in outside["features"])
     finally:
-        client.delete(f"{api}/collections/parcels/items/{fid}")
+        client.delete(f"{PLAIN_PATH}/items/{fid}")
 
 
-def test_golden_conformance_includes_part4_even_though_dataset_has_topology(client):
-    # cadastre mixes simple + topology; per OGC it may still declare Part 4,
-    # because the topology collection is non-editable (returns 405).
-    classes = client.get(f"{_api('cadastre')}/conformance?f=json").json()["conformsTo"]
+def test_golden_conformance_includes_part4_even_for_a_topology_dataset(client):
+    # Per OGC a dataset may declare Part 4 although its topology collections
+    # are non-editable (they return 405).
+    classes = client.get(f"{_api('topology')}/conformance?f=json").json()["conformsTo"]
     assert any("ogcapi-features-4" in u for u in classes)
 
 
-def test_golden_process_execution_echoes(client):
+def test_golden_process_execution_echoes(db):
+    dataset = replace(resolved_dataset(SIMPLE_DATASET), processes=("hello",))
+    client = TestClient(
+        build_gateway([dataset], PygeoapiProvider(dsn=db), base_url=BASE_URL)
+    )
     r = client.post(
-        f"{_api('cadastre')}/processes/hello/execution",
+        f"{_api(SIMPLE_DATASET)}/processes/hello/execution",
         content=json.dumps({"inputs": {"name": "world"}}),
         headers={"content-type": "application/json"},
     )
@@ -520,7 +512,7 @@ def test_post_items_rejects_application_json_with_415(client):
     (CQL2). Query-by-POST isn't implemented; reject rather than misroute the
     body into create."""
     r = client.post(
-        f"{_api('cadastre')}/collections/parcels/items",
+        f"{PLAIN_PATH}/items",
         content=json.dumps({"filter": "true"}),
         headers={"content-type": "application/json"},
     )
@@ -530,7 +522,7 @@ def test_post_items_rejects_application_json_with_415(client):
 
 def test_post_items_rejects_unknown_content_type_with_415(client):
     r = client.post(
-        f"{_api('cadastre')}/collections/parcels/items",
+        f"{PLAIN_PATH}/items",
         content="plain text",
         headers={"content-type": "text/plain"},
     )
@@ -543,12 +535,12 @@ def test_post_items_accepts_geojson_with_charset_parameter(client):
     body = json.dumps(
         {
             "type": "Feature",
-            "geometry": _GEOM_MULTIPOLYGON,
-            "properties": {"label": "charset-test"},
+            "geometry": GEOM["LineString"],
+            "properties": {"feltØ": "charset-test"},
         }
     )
     r = client.post(
-        f"{_api('cadastre')}/collections/parcels/items",
+        f"{PLAIN_PATH}/items",
         content=body,
         headers={"content-type": "application/geo+json; charset=utf-8"},
     )
@@ -558,7 +550,7 @@ def test_post_items_accepts_geojson_with_charset_parameter(client):
 
 def test_post_items_rejects_missing_content_type_with_415(client):
     r = client.post(
-        f"{_api('cadastre')}/collections/parcels/items",
+        f"{PLAIN_PATH}/items",
         content=b"",
     )
     assert r.status_code == HTTPStatus.UNSUPPORTED_MEDIA_TYPE

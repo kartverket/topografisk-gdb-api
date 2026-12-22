@@ -39,7 +39,8 @@ def _fk_plan(
                 ),
                 ColumnPlan("parent_id", "uuid"),
             ),
-            geometry=GeometryColumnPlan("geometry", geometry_type, 4326),
+            geometries=(GeometryColumnPlan("geometry", geometry_type, 4326),),
+            primary_geometry="geometry",
             foreign_keys=(ForeignKeyPlan("parent_id", ref_table=f"{schema}.{name}"),),
         )
         colls.append(

@@ -9,18 +9,18 @@ def expected_simple_description() -> dict:
         "description": "Simple features with and without a projected identifier.",
         "collections": [
             {
-                "name": "with_oi",
-                "title": "With OI",
+                "name": "with_id",
+                "title": "With id",
                 "description": "",
-                "geometry": {"type": "LineString"},
-                "outward_identifier": "identification.testoi",
+                "geometries": [{"name": "line", "type": "LineString"}],
+                "id": "identification.testid",
                 "fields": [
                     {"name": "label", "type": "string", "max_length": 4},
                     {
                         "name": "identification",
                         "type": "object",
                         "required": True,
-                        "fields": [{"name": "testoi", "type": "string"}],
+                        "fields": [{"name": "testid", "type": "string"}],
                     },
                 ],
             },
@@ -28,7 +28,7 @@ def expected_simple_description() -> dict:
                 "name": "NårwegiænØbject",
                 "title": "Example object",
                 "description": "Simple feature with norwegian letters and camelCase",
-                "geometry": {"type": "LineString"},
+                "geometries": [{"name": "line", "type": "LineString"}],
                 "fields": [
                     {"name": "feltØ", "type": "string", "indexable": True},
                     {
@@ -38,6 +38,17 @@ def expected_simple_description() -> dict:
                             {"name": "verdiÅ", "type": "integer", "indexable": True}
                         ],
                     },
+                ],
+            },
+            {
+                "name": "multi_geometry",
+                "title": "Multi geometry",
+                "description": "Primary surface with a required line and an optional point",
+                "primary_geometry": "area",
+                "geometries": [
+                    {"name": "area", "type": "MultiPolygon"},
+                    {"name": "line", "type": "MultiLineString"},
+                    {"name": "position", "type": "Point", "required": False},
                 ],
             },
         ],

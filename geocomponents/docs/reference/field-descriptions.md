@@ -13,7 +13,6 @@ An object field has its own `fields` list for nested attributes.
 | `description` | string | Any string | Optional; no default | Human-readable field description. |
 | `fields` | list | Nested field descriptions (see below) | Optional; empty list | Declares nested subfields when `type: object` is used. |
 | `indexable` | boolean | `true` or `false` | Optional; `false` | Creates an index on a top-level scalar field or an immediate object subfield. |
-| `auto_increment` | boolean | `true` or `false` | Optional; `false` | Uses a PostgreSQL identity column to generate the next integer on insert when no value is supplied; only allowed with `type: integer`. |
 
 Set exactly one of `type` or `codelist` on each field.
 For `type: object`, provide at least one subfield in `fields`; subfields follow the same typing rules and may themselves be objects.

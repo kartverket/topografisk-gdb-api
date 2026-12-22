@@ -7,15 +7,11 @@ from uuid import uuid4
 
 import psycopg
 import pytest
+from fixtures.collection_cases import PLAIN, SIMPLE_DATASET
+from fixtures.features import GEOM
+from psycopg import sql
 
-_FEATURE = {
-    "type": "Feature",
-    "geometry": {
-        "type": "MultiPolygon",
-        "coordinates": [[[[10, 55], [10, 56], [11, 56], [11, 55], [10, 55]]]],
-    },
-    "properties": {"label": "ok"},
-}
+_FEATURE = {"type": "Feature", "geometry": GEOM["LineString"], "properties": {}}
 
 
 def _transaction(cur, dataset, document):
@@ -27,23 +23,25 @@ def _transaction(cur, dataset, document):
 
 
 def test_transaction_class_42_deployment_error_propagates_as_psycopg_error(conn):
-    broken_name = "_parcels_create_broken"
+    create = sql.Identifier(SIMPLE_DATASET, f"_{PLAIN}_create")
+    broken = sql.Identifier(SIMPLE_DATASET, f"_{PLAIN}_create_broken")
+    rename = "alter function {}(jsonb, integer) rename to {}"
 
     with conn.cursor() as cur:
         cur.execute(
-            f"alter function cadastre._parcels_create(jsonb, integer) rename to {broken_name}"
+            sql.SQL(rename).format(create, sql.Identifier(f"_{PLAIN}_create_broken"))
         )
         try:
             with pytest.raises(psycopg.Error) as excinfo:
                 _transaction(
                     cur,
-                    "cadastre",
+                    SIMPLE_DATASET,
                     {
                         "semantic": "atomic",
                         "transaction": [
                             {
                                 "action": "insert",
-                                "collection": "parcels",
+                                "collection": PLAIN,
                                 "feature": {**_FEATURE, "id": str(uuid4())},
                             }
                         ],
@@ -53,7 +51,7 @@ def test_transaction_class_42_deployment_error_propagates_as_psycopg_error(conn)
             assert excinfo.value.sqlstate.startswith("42")
         finally:
             cur.execute(
-                f"alter function cadastre.{broken_name}(jsonb, integer) rename to _parcels_create"
+                sql.SQL(rename).format(broken, sql.Identifier(f"_{PLAIN}_create"))
             )
 
 

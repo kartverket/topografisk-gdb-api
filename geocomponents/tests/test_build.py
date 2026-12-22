@@ -2,145 +2,119 @@ from dataclasses import replace
 from pathlib import Path
 
 import pytest
+from fixtures.collection_cases import PLAIN, SIMPLE_DATASET, WITH_ID
 from fixtures.description_cache import resolved_dataset
+from fixtures.simple_description import expected_simple_description
 
 from geocomponents import cli
 from geocomponents.descriptions.loader import load_dataset, resolve_dataset
 from geocomponents.descriptions.models import (
+    DatasetDef,
     DerivedAreas,
     DerivedHoles,
-    ResolvedCollection,
     ResolvedDataset,
-    ResolvedDerivedDef,
-    ResolvedDerivedRole,
     ResolvedField,
 )
 from geocomponents.schema import postgis
 from geocomponents.schema.build import build_schema_plan
 from geocomponents.schema.functions import function_statements
-from geocomponents.schema.plan import OPERATIONS, READ_OPS
+from geocomponents.schema.plan import (
+    OPERATIONS,
+    READ_OPS,
+    DerivedPlan,
+    DerivedRolePlan,
+    GeometryColumnPlan,
+)
 from geocomponents.schema.sql_identifiers import identifier
 
 WGS84_SRID = 4326
+TOPOLOGY_FIXTURE = Path(__file__).parent / "fixtures" / "topology_fixture.yaml"
 
 
 def _make_dataset(
     *,
     fields: list[ResolvedField] | None = None,
     server_managed_paths: dict[str, str] | None = None,
-    outward_identifier_path: str | None = None,
-    geometry_type: str = "Point",
-    derived: ResolvedDerivedDef | None = None,
+    id_path: tuple[str, ...] | None = None,
 ) -> ResolvedDataset:
-    """Minimal dataset fixture for build tests."""
-    return ResolvedDataset(
-        name="x",
-        title="X",
-        description="",
-        srid=4258,
-        collections=(
-            ResolvedCollection(
-                name="c",
-                title="C",
-                description="",
-                feature_model="simple",
-                geometry_type=geometry_type,
-                fields=tuple(fields or []),
-                relationships=(),
-                derived=derived,
-                server_managed_paths=server_managed_paths or {},
-                outward_identifier_path=outward_identifier_path,
+    """The simple fixture's plain collection as ``x.c`` with the given fields."""
+    simple = resolve_dataset(DatasetDef.model_validate(expected_simple_description()))
+    collection = replace(
+        simple.collections[1],
+        name="c",
+        fields=tuple(fields or []),
+        server_managed_paths=server_managed_paths or {},
+        id_path=id_path,
+    )
+    return replace(simple, name="x", collections=(collection,))
+
+
+def _topology_plan():
+    return build_schema_plan(resolve_dataset(load_dataset(TOPOLOGY_FIXTURE)))
+
+
+def test_derived_plan_names_its_geometry_and_target_geometries():
+    surface2 = next(
+        c for c in _topology_plan().collections if c.collection_name == "surface2"
+    )
+    assert surface2.derived == DerivedPlan(
+        rule="footprint",
+        geometry="area",
+        required=False,
+        areas=DerivedAreas.MANY,
+        holes=DerivedHoles.FORBIDDEN,
+        one_of=(
+            (
+                DerivedRolePlan(
+                    property="boundedByOuter",
+                    target_collection="border1",
+                    target_table="topology.border1",
+                    target_geometry="line",
+                ),
             ),
         ),
     )
 
 
-@pytest.mark.parametrize(
-    ("areas", "holes"),
-    [
-        (DerivedAreas.ONE, DerivedHoles.ALLOWED),
-        (DerivedAreas.MANY, DerivedHoles.FORBIDDEN),
-    ],
-    ids=["areas-one-holes-allowed", "areas-many-holes-forbidden"],
-)
-def test_derived_plan_carries_areas_and_holes(areas, holes):
-    ds = _make_dataset(
-        geometry_type="MultiPolygon",
-        derived=ResolvedDerivedDef(
-            rule="footprint",
-            areas=areas,
-            holes=holes,
-            one_of=((ResolvedDerivedRole("boundedByOuter", "border"),),),
-        ),
+def test_derived_geometry_column_is_nullable_and_read_only_even_when_required():
+    surface = _topology_plan().collections[0]
+    assert surface.derived.required is True
+    assert surface.table.geometries == (
+        GeometryColumnPlan("area", "MultiPolygon", 4326, nullable=True, writable=False),
     )
 
-    plan = build_schema_plan(ds)
-    derived = plan.collections[0].derived
 
-    assert derived is not None
-    assert derived.rule == "footprint"
-    assert derived.areas is areas
-    assert derived.holes is holes
-    assert len(derived.one_of) == 1
-    assert len(derived.one_of[0]) == 1
-    role = derived.one_of[0][0]
-    assert role.property == "boundedByOuter"
-    assert role.target_collection == "border"
-    assert role.target_table == "x.border"
-    assert role.when_field is None
+def _simple_plan():
+    return build_schema_plan(resolved_dataset(SIMPLE_DATASET))
 
 
-def test_derived_geometry_column_is_nullable_in_plan_even_when_required():
-    ds = _make_dataset(
-        geometry_type="MultiPolygon",
-        derived=ResolvedDerivedDef(
-            rule="footprint",
-            areas=DerivedAreas.ONE,
-            holes=DerivedHoles.ALLOWED,
-            one_of=((ResolvedDerivedRole("boundedByOuter", "border"),),),
-        ),
-    )
-
-    plan = build_schema_plan(ds)
-    coll = plan.collections[0]
-
-    assert coll.derived is not None
-    assert coll.derived.required is True
-    assert coll.table.geometry.nullable is True
-
-
-def _cadastre_plan():
-    return build_schema_plan(resolved_dataset("cadastre"))
-
-
-def _fkb_bane_plan():
-    return build_schema_plan(resolved_dataset("fkb_bane"))
-
-
-def _bygning_plan():
-    return build_schema_plan(resolved_dataset("bygning"))
+def _plain(plan):
+    return next(c for c in plan.collections if c.collection_name == PLAIN)
 
 
 def test_dataset_maps_to_schema_and_collections_to_tables():
-    plan = _cadastre_plan()
-    assert plan.schema_name == "cadastre"
-    assert {c.collection_name for c in plan.collections} == {
-        "parcels",
-        "buildings",
-        "blocks",
-    }
-    for coll in plan.collections:
-        assert coll.table.qualified == f"cadastre.{coll.collection_name}"
+    plan = _simple_plan()
+    assert (
+        plan.schema_name,
+        [(c.collection_name, c.table.qualified) for c in plan.collections],
+    ) == (
+        SIMPLE_DATASET,
+        [
+            (WITH_ID, f"{SIMPLE_DATASET}.{WITH_ID}"),
+            (PLAIN, f"{SIMPLE_DATASET}.{PLAIN}"),
+            ("multi_geometry", f"{SIMPLE_DATASET}.multi_geometry"),
+        ],
+    )
 
 
 def test_topology_collection_plans_write_operations_too():
-    plan = _cadastre_plan()
-    blocks = next(c for c in plan.collections if c.collection_name == "blocks")
+    note = next(
+        c for c in _topology_plan().collections if c.collection_name == "NotatÅ"
+    )
     # Topology collections still need public dispatch gating.
     # Internal functions exists for use in transactions
-    assert blocks.table.qualified == "cadastre.blocks"
-    assert blocks.feature_model == "topology"
-    assert set(blocks.functions) == set(READ_OPS) | {
+    assert note.feature_model == "topology"
+    assert set(note.functions) == set(READ_OPS) | {
         "create",
         "replace",
         "update",
@@ -149,112 +123,77 @@ def test_topology_collection_plans_write_operations_too():
 
 
 def test_standard_columns_and_geometry_present():
-    plan = _cadastre_plan()
-    parcels = next(c for c in plan.collections if c.collection_name == "parcels")
-    names = {col.name for col in parcels.table.columns}
-    assert names == {"id", "label", "municipality", "status", "area_m2"}
-    assert parcels.table.id_column == "id"
-    assert parcels.table.geometry.geometry_type == "MultiPolygon"
-    assert parcels.table.geometry.srid == WGS84_SRID
-
-
-def test_relationship_becomes_association_role_row():
-    plan = _cadastre_plan()
-    assert len(plan.association_role_rows) == 1
-    r = plan.association_role_rows[0]
-    assert (r.source_collection, r.property, r.target_collection) == (
-        "buildings",
-        "parcel",
-        "parcels",
+    table = _plain(_simple_plan()).table
+    assert (
+        [col.name for col in table.columns],
+        table.id_column,
+        table.geometries,
+    ) == (
+        ["id", "feltØ", "egenskaper"],
+        "id",
+        (GeometryColumnPlan("line", "LineString", WGS84_SRID),),
     )
 
 
+def test_relationships_become_association_role_rows():
+    rows = [
+        (r.source_collection, r.property, r.target_collection)
+        for r in _topology_plan().association_role_rows
+    ]
+    assert rows == [
+        ("surface", "boundedByOuter", "border1"),
+        ("surface", "boundedByShared", "border2"),
+        ("surface", "describedByNote", "NotatÅ"),
+        ("surface", "boundedByConditional", "border4"),
+        ("surface2", "boundedByOuter", "border1"),
+    ]
+
+
 def test_internal_function_names_are_private_and_per_operation():
-    plan = _cadastre_plan()
-    parcels = next(c for c in plan.collections if c.collection_name == "parcels")
-    assert set(parcels.functions) == set(OPERATIONS)
+    plain = _plain(_simple_plan())
+    assert set(plain.functions) == set(OPERATIONS)
     # Internal (private) names live in the dataset schema, prefixed with '_'.
-    assert parcels.functions["items"] == "cadastre._parcels_items"
+    assert plain.functions["items"] == f"{SIMPLE_DATASET}._{PLAIN}_items"
 
 
 def test_pgcrypto_extension_declared_for_gen_random_uuid():
     """PG <= 12 lacks ``gen_random_uuid()`` in core; declaring pgcrypto keeps
     the id column default portable across PG versions."""
-    stmts = postgis.table_statements(_cadastre_plan())
+    stmts = postgis.table_statements(_simple_plan())
     assert any("create extension if not exists pgcrypto" in s for s in stmts)
 
 
-def test_auto_increment_field_uses_postgresql_identity():
+def test_every_geometry_gets_its_own_column_and_gist_index(simple_description):
+    simple_description["srid"] = 25832
+    simple_description["collections"][0]["primary_geometry"] = "area"
+    simple_description["collections"][0]["geometries"] = [
+        {"name": "area", "type": "MultiPolygon", "has_z": True},
+        {"name": "line", "type": "MultiLineString", "has_z": True},
+        {"name": "position", "type": "Point", "required": False},
+    ]
     plan = build_schema_plan(
-        _make_dataset(
-            fields=[
-                ResolvedField("objid", "integer", required=True, auto_increment=True)
-            ]
-        )
+        resolve_dataset(DatasetDef.model_validate(simple_description))
     )
-    objid = next(c for c in plan.collections[0].table.columns if c.name == "objid")
-    assert objid.auto_increment
-    ddl = "\n".join(postgis.table_statements(plan))
-    assert '"objid" integer generated by default as identity not null' in ddl
-
-
-def test_every_collection_gets_a_gist_index_on_geometry():
-    plan = _cadastre_plan()
     stmts = postgis.table_statements(plan)
-    for coll in plan.collections:
-        expected = (
-            f'create index if not exists "{coll.collection_name}_geometry_idx" '
-            f'on {identifier(coll.table.schema, coll.table.name)} using gist ("geometry")'
-        )
-        assert expected in stmts
-
-
-def test_bane_geometry_columns_include_height():
-    plan = _fkb_bane_plan()
-    for collection_name in ("jernbaneplattformkant", "spormidt"):
-        coll = next(c for c in plan.collections if c.collection_name == collection_name)
-        assert coll.table.geometry.has_z
-        assert coll.table.geometry.postgis_type == "MultiLineStringZ"
-    ddl = "\n".join(postgis.table_statements(plan))
-    assert '"geometry" geometry(MultiLineStringZ, 5973)' in ddl
-
-
-def test_bygning_geometry_is_built_correctly():
-    plan = _bygning_plan()
-    coll = next(c for c in plan.collections if c.collection_name == "bygning")
-    assert coll.table.geometry.has_z
-    assert coll.table.geometry.postgis_type == "MultiLineStringZ"
-    ddl = "\n".join(postgis.table_statements(plan))
-    assert '"geometry" geometry(MultiLineStringZ, 5972)' in ddl
-
-
-def test_bygning_omrade_geometry_is_built_correctly():
-    plan = _bygning_plan()
-    coll = next(c for c in plan.collections if c.collection_name == "bygning_omrade")
-    assert coll.table.geometry.has_z
-    assert coll.table.geometry.postgis_type == "MultiPolygonZ"
-    ddl = "\n".join(postgis.table_statements(plan))
-    assert '"geometry" geometry(MultiPolygonZ, 5972)' in ddl
-
-
-def test_bygning_senterlinje_geometry_is_built_correctly():
-    plan = _bygning_plan()
-    coll = next(
-        c for c in plan.collections if c.collection_name == "bygning_senterlinje"
+    table = next(
+        s
+        for s in stmts
+        if s.startswith('create table if not exists "EksempelDatasett"."with_id"')
     )
-    assert coll.table.geometry.has_z
-    assert coll.table.geometry.postgis_type == "MultiLineStringZ"
-    ddl = "\n".join(postgis.table_statements(plan))
-    assert '"geometry" geometry(MultiLineStringZ, 5972)' in ddl
-
-
-def test_bygning_posisjon_geometry_is_built_correctly():
-    plan = _bygning_plan()
-    coll = next(c for c in plan.collections if c.collection_name == "bygning_posisjon")
-    assert coll.table.geometry.has_z
-    assert coll.table.geometry.postgis_type == "PointZ"
-    ddl = "\n".join(postgis.table_statements(plan))
-    assert '"geometry" geometry(PointZ, 5972)' in ddl
+    assert table.splitlines()[-4:] == [
+        '  "area" geometry(MultiPolygonZ, 25832) not null,',
+        '  "line" geometry(MultiLineStringZ, 25832) not null,',
+        '  "position" geometry(Point, 25832)',
+        ")",
+    ]
+    assert [s for s in stmts if "using gist" in s and '"with_id"' in s] == [
+        'create index if not exists "with_id_geometry_0_idx" '
+        'on "EksempelDatasett"."with_id" using gist ("area")',
+        'create index if not exists "with_id_geometry_1_idx" '
+        'on "EksempelDatasett"."with_id" using gist ("line")',
+        'create index if not exists "with_id_geometry_2_idx" '
+        'on "EksempelDatasett"."with_id" using gist ("position")',
+    ]
 
 
 # --------------------------------------------------------------------------
@@ -263,10 +202,7 @@ def test_bygning_posisjon_geometry_is_built_correctly():
 def test_fk_constraint_name_natural_when_short():
     """Common case: the human-readable ``<t>_<c>_fkey`` form is used verbatim
     so existing databases keep recognizing pre-applied constraints."""
-    assert (
-        postgis._fk_constraint_name("buildings", "parcel_id")
-        == "buildings_parcel_id_fkey"
-    )
+    assert postgis._fk_constraint_name("source", "target_id") == "source_target_id_fkey"
 
 
 def test_fk_constraint_name_raises_when_over_63():
@@ -283,29 +219,6 @@ def test_fk_constraint_name_raises_when_over_63():
 # --------------------------------------------------------------------------
 # JSONB column injection metadata (Commit 3)
 # --------------------------------------------------------------------------
-
-
-def test_jsonb_field_with_server_managed_outward_identifier_sets_id_inject_key():
-    """server_managed outward_identifier → ColumnPlan.id_inject_key populated."""
-    ds = _make_dataset(
-        fields=[
-            ResolvedField(
-                "identifikasjon",
-                "jsonb",
-                sub_fields=(
-                    ResolvedField("lokalid", "text"),
-                    ResolvedField("navnerom", "text"),
-                ),
-            )
-        ],
-        server_managed_paths={"identifikasjon.lokalid": "outward_identifier"},
-    )
-    plan = build_schema_plan(ds)
-    col = next(
-        c for c in plan.collections[0].table.columns if c.name == "identifikasjon"
-    )
-    assert col.id_inject_key == "lokalid"
-    assert "lokalid" in col.strip_keys
 
 
 def test_jsonb_field_with_server_managed_timestamp_iso_sets_write_inject():
@@ -331,8 +244,7 @@ def test_jsonb_field_with_server_managed_timestamp_iso_sets_write_inject():
     assert "versjonid" in col.strip_keys
 
 
-def test_jsonb_field_both_server_managed_tokens():
-    """Both outward_identifier and timestamp_iso in server_managed → all injection metadata set."""
+def test_nested_id_path_is_stripped_on_write_and_server_supplied():
     ds = _make_dataset(
         fields=[
             ResolvedField(
@@ -344,79 +256,32 @@ def test_jsonb_field_both_server_managed_tokens():
                 ),
             )
         ],
-        server_managed_paths={
-            "identifikasjon.lokalid": "outward_identifier",
-            "identifikasjon.versjonid": "timestamp_iso",
-        },
-    )
-    plan = build_schema_plan(ds)
-    col = next(
-        c for c in plan.collections[0].table.columns if c.name == "identifikasjon"
-    )
-    assert col.id_inject_key == "lokalid"
-    assert ("versjonid", "now()::text") in col.write_inject
-    assert set(col.strip_keys) == {"lokalid", "versjonid"}
-
-
-def test_standalone_outward_identifier_sets_id_inject_key_and_strip():
-    """outward_identifier_path alone (no server_managed entry) must populate
-    id_inject_key and strip_keys on the matching JSONB ColumnPlan.
-    """
-    ds = _make_dataset(
-        fields=[
-            ResolvedField(
-                "identifikasjon",
-                "jsonb",
-                sub_fields=(
-                    ResolvedField("lokalid", "text"),
-                    ResolvedField("versjonid", "text"),
-                ),
-            )
-        ],
-        outward_identifier_path="identifikasjon.lokalid",
+        id_path=("identifikasjon", "lokalid"),
         server_managed_paths={"identifikasjon.versjonid": "timestamp_iso"},
     )
-    plan = build_schema_plan(ds)
-    col = next(
-        c for c in plan.collections[0].table.columns if c.name == "identifikasjon"
-    )
-    assert col.id_inject_key == "lokalid"
-    assert "lokalid" in col.strip_keys
-
-
-def test_scalar_outward_identifier_server_managed_uses_referenced_property_value():
-    ds = _make_dataset(
-        fields=[
-            ResolvedField("eksternpeker", "text"),
-            ResolvedField(
-                "identifikasjon",
-                "jsonb",
-                sub_fields=(
-                    ResolvedField("lokalid", "text"),
-                    ResolvedField("navnerom", "text"),
-                ),
-            ),
-        ],
-        outward_identifier_path="identifikasjon.lokalid",
-        server_managed_paths={
-            "eksternpeker": "outward_identifier",
-            "identifikasjon.versjonid": "timestamp_iso",
-        },
-    )
-    plan = build_schema_plan(ds)
-    scalar_col = next(
-        c for c in plan.collections[0].table.columns if c.name == "eksternpeker"
-    )
+    table = build_schema_plan(ds).collections[0].table
+    col = next(c for c in table.columns if c.name == "identifikasjon")
     assert (
-        scalar_col.server_write_expr
-        == "(feature->'properties'->'identifikasjon'->>'lokalid')"
+        table.id_path,
+        col.strip_keys,
+        [(f.name, f.server_supplied) for f in col.nested_fields],
+    ) == (
+        ("identifikasjon", "lokalid"),
+        ("versjonid", "lokalid"),
+        [("lokalid", True), ("versjonid", True)],
     )
 
-    identifikasjon_col = next(
-        c for c in plan.collections[0].table.columns if c.name == "identifikasjon"
+
+def test_top_level_id_path_has_no_column():
+    ds = _make_dataset(
+        fields=[ResolvedField("lokalid", "text"), ResolvedField("medium", "text")],
+        id_path=("lokalid",),
     )
-    assert ("versjonid", "now()::text") in identifikasjon_col.write_inject
-    assert "versjonid" in identifikasjon_col.strip_keys
+    table = build_schema_plan(ds).collections[0].table
+    assert (table.id_path, [c.name for c in table.columns]) == (
+        ("lokalid",),
+        ["id", "medium"],
+    )
 
 
 def test_non_jsonb_field_has_no_injection_metadata():
@@ -427,7 +292,6 @@ def test_non_jsonb_field_has_no_injection_metadata():
     plan = build_schema_plan(ds)
     col = next(c for c in plan.collections[0].table.columns if c.name == "medium")
     assert col.strip_keys == ()
-    assert col.id_inject_key is None
     assert col.write_inject == ()
 
 
@@ -581,18 +445,11 @@ def test_extra_index_statement_uses_qualified_table_name():
 
 
 def _long_derived_dataset():
-    dataset = resolve_dataset(
-        load_dataset(Path(__file__).parent / "fixtures" / "topology_fixture.yaml")
-    )
-    surface = next(coll for coll in dataset.collections if coll.derived is not None)
+    dataset = resolve_dataset(load_dataset(TOPOLOGY_FIXTURE))
+    surface = dataset.collections[0]
     long_surface = replace(surface, name="x" * 40)
     assert len(long_surface.name.encode("utf-8")) == 40
-    return replace(
-        dataset,
-        collections=tuple(
-            long_surface if coll is surface else coll for coll in dataset.collections
-        ),
-    )
+    return replace(dataset, collections=(long_surface, *dataset.collections[1:]))
 
 
 def test_generated_topology_function_names_fit_postgresql_byte_limit():

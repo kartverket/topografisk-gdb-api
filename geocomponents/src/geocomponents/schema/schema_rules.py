@@ -43,35 +43,26 @@ def _collection_rules(coll: CollectionPlan) -> Iterator[SchemaRule]:
     name = coll.collection_name
     table = coll.table
     id_column = next(col for col in table.columns if col.primary_key)
-    oi_column = next((col for col in table.property_columns if col.id_inject_key), None)
-    if oi_column is None:
-        # Clients may suggest the id on create; the server generates it otherwise.
+    # Clients may suggest the id on create; the server generates it otherwise.
+    # A declared id path carries the id instead of the id column.
+    id_path = table.id_path or (id_column.name,)
+    if len(id_path) == 1:
+        yield _id_rule(name, id_path, id_column.sql_type)
+    for geom in table.geometries:
         yield SchemaRule(
             name,
-            (id_column.name,),
-            id_column.sql_type,
-            nullable=False,
-            writable=True,
-            required=False,
-            ogc_role="id",
+            (geom.name,),
+            f"geometry({geom.postgis_type}, {geom.srid})",
+            nullable=geom.nullable,
+            writable=geom.writable,
+            required=not geom.nullable and geom.writable,
+            ogc_role="primary-geometry"
+            if geom.name == table.primary_geometry
+            else None,
         )
-    geom = table.geometry
-    yield SchemaRule(
-        name,
-        (geom.name,),
-        f"geometry({geom.postgis_type}, {geom.srid})",
-        nullable=geom.nullable,
-        writable=coll.geometry_writable,
-        required=not geom.nullable and coll.derived is None,
-        ogc_role="primary-geometry",
-    )
     writable = {col.name for col in table.writable_columns}
     for col in table.property_columns:
-        server_fills = (
-            col.default is not None
-            or col.auto_increment
-            or col.server_write_expr is not None
-        )
+        server_fills = col.default is not None or col.server_write_expr is not None
         yield SchemaRule(
             name,
             (col.name,),
@@ -81,11 +72,8 @@ def _collection_rules(coll: CollectionPlan) -> Iterator[SchemaRule]:
             required=not col.nullable and not server_fills,
             allowed_values=col.codelist_values,
         )
-        identifier_path = (
-            (col.name, *col.id_inject_key.split(".")) if col is oi_column else None
-        )
         yield from _nested_rules(
-            name, (col.name,), col.nested_fields, identifier_path, id_column.sql_type
+            name, (col.name,), col.nested_fields, id_path, id_column.sql_type
         )
     for role in coll.roles:
         yield SchemaRule(
@@ -96,8 +84,20 @@ def _collection_rules(coll: CollectionPlan) -> Iterator[SchemaRule]:
             writable=True,
             required=False,
             target_collection=role.target_collection,
-            identifier_leaf=role.oi_leaf,
+            identifier_leaf=role.id_leaf,
         )
+
+
+def _id_rule(collection: str, path: tuple[str, ...], id_type: str) -> SchemaRule:
+    return SchemaRule(
+        collection,
+        path,
+        id_type,
+        nullable=False,
+        writable=True,
+        required=False,
+        ogc_role="id",
+    )
 
 
 def _nested_rules(
@@ -110,16 +110,7 @@ def _nested_rules(
     for field in fields:
         path = (*parent, field.name)
         if path == identifier_path:
-            # The outward identifier holds the row id, so it takes the id's type and role.
-            yield SchemaRule(
-                collection,
-                path,
-                id_type,
-                nullable=False,
-                writable=True,
-                required=False,
-                ogc_role="id",
-            )
+            yield _id_rule(collection, path, id_type)
         else:
             yield SchemaRule(
                 collection,

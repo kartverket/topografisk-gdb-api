@@ -21,7 +21,7 @@ def expected_logical_schema() -> dict:
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "type": "object",
         "properties": {
-            "geometry": {
+            "line": {
                 "format": "geometry-linestring",
                 "x-ogc-role": "primary-geometry",
             },
@@ -29,7 +29,7 @@ def expected_logical_schema() -> dict:
             "identification": {
                 "type": "object",
                 "properties": {
-                    "testoi": {
+                    "testid": {
                         "type": "string",
                         "format": "uuid",
                         "x-ogc-role": "id",
@@ -41,7 +41,7 @@ def expected_logical_schema() -> dict:
             },
             "status": {"type": "string", "enum": ["active", "retired"]},
         },
-        "required": ["geometry", "identification"],
+        "required": ["identification", "line"],
     }
 
 
@@ -72,7 +72,7 @@ def expected_geojson_schema() -> dict:
                     "identification": {
                         "type": "object",
                         "properties": {
-                            "testoi": {
+                            "testid": {
                                 "type": "string",
                                 "format": "uuid",
                                 "x-ogc-role": "id",

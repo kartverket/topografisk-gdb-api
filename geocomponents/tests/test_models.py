@@ -3,17 +3,25 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from pathlib import Path
 
 import pytest
+import yaml
 from pydantic import ValidationError
 
 from geocomponents.descriptions.models import (
     CollectionDef,
     DatasetDef,
     DerivedAreas,
+    DerivedDef,
     DerivedHoles,
+    DerivedRoleDef,
     FieldDef,
     GeometryDef,
+)
+
+TOPOLOGY_FIXTURE = (
+    Path(__file__).resolve().parent / "fixtures" / "topology_fixture.yaml"
 )
 
 # ---------------------------------------------------------------------------
@@ -81,157 +89,77 @@ def test_indexable_on_scalar_field_is_valid():
     assert fld.indexable is True
 
 
+def _surface_geometry() -> dict:
+    """The topology fixture's derived surface geometry."""
+    raw = yaml.safe_load(TOPOLOGY_FIXTURE.read_text(encoding="utf-8"))
+    return raw["collections"][0]["geometries"][0]
+
+
 @dataclass(frozen=True)
 class DerivedGeometryRejectCase:
     id: str
-    geometry: dict
+    set_keys: dict
+    drop_keys: tuple[str, ...]
     error_fragment: str
 
 
 DERIVED_GEOMETRY_REJECT_CASES = [
     DerivedGeometryRejectCase(
-        "unknown-derived-key-is-rejected",
-        {
-            "type": "MultiPolygon",
-            "derived": {
-                "rule": "footprint",
-                "nonesuch": "ignored-never",
-                "one_of": [["boundedByOuter"]],
-            },
-        },
-        "nonesuch",
+        "unknown-derived-key-is-rejected", {"nonesuch": "x"}, (), "nonesuch"
+    ),
+    DerivedGeometryRejectCase("one-of-must-not-be-empty", {"one_of": []}, (), "one_of"),
+    DerivedGeometryRejectCase(
+        "alternatives-must-not-be-empty", {"one_of": [[]]}, (), "one_of"
+    ),
+    DerivedGeometryRejectCase("areas-must-be-one-or-many", {"areas": "two"}, (), "two"),
+    DerivedGeometryRejectCase(
+        "holes-must-be-allowed-or-forbidden", {"holes": "maybe"}, (), "maybe"
+    ),
+    DerivedGeometryRejectCase("rule-is-required", {}, ("rule",), "rule"),
+    DerivedGeometryRejectCase("areas-is-required", {}, ("areas",), "areas"),
+    DerivedGeometryRejectCase("holes-is-required", {}, ("holes",), "holes"),
+    DerivedGeometryRejectCase(
+        "role-must-name-its-geometry",
+        {"one_of": [[{"name": "boundedByOuter"}]]},
+        (),
+        "geometry",
     ),
     DerivedGeometryRejectCase(
-        "one-of-must-not-be-empty",
-        {
-            "type": "MultiPolygon",
-            "derived": {"rule": "footprint", "one_of": []},
-        },
-        "one_of",
-    ),
-    DerivedGeometryRejectCase(
-        "alternatives-must-not-be-empty",
-        {
-            "type": "MultiPolygon",
-            "derived": {"rule": "footprint", "one_of": [[]]},
-        },
-        "one_of",
-    ),
-    DerivedGeometryRejectCase(
-        "areas-must-be-one-or-many",
-        {
-            "type": "MultiPolygon",
-            "derived": {
-                "rule": "footprint",
-                "areas": "two",
-                "one_of": [["boundedByOuter"]],
-            },
-        },
-        "two",
-    ),
-    DerivedGeometryRejectCase(
-        "holes-must-be-allowed-or-forbidden",
-        {
-            "type": "MultiPolygon",
-            "derived": {
-                "rule": "footprint",
-                "holes": "maybe",
-                "one_of": [["boundedByOuter"]],
-            },
-        },
-        "maybe",
-    ),
-    DerivedGeometryRejectCase(
-        "areas-and-holes-require-rule",
-        {
-            "type": "MultiPolygon",
-            "derived": {
-                "areas": "one",
-                "holes": "allowed",
-                "one_of": [["boundedByOuter"]],
-            },
-        },
-        "rule",
-    ),
-    DerivedGeometryRejectCase(
-        "areas-is-required",
-        {
-            "type": "MultiPolygon",
-            "derived": {
-                "rule": "footprint",
-                "holes": "allowed",
-                "one_of": [["boundedByOuter"]],
-            },
-        },
-        "areas",
-    ),
-    DerivedGeometryRejectCase(
-        "holes-is-required",
-        {
-            "type": "MultiPolygon",
-            "derived": {
-                "rule": "footprint",
-                "areas": "one",
-                "one_of": [["boundedByOuter"]],
-            },
-        },
-        "holes",
+        "bare-role-name-is-rejected", {"one_of": [["boundedByOuter"]]}, (), "one_of"
     ),
 ]
 
 
-def test_geometry_derived_parses_and_normalizes_members():
-    geometry = GeometryDef.model_validate(
-        {
-            "type": "MultiPolygon",
-            "derived": {
-                "rule": "footprint",
-                "areas": "many",
-                "holes": "allowed",
-                "one_of": [
-                    [
-                        "boundedByOuter",
-                        {"name": "boundedByFacade", "when": "is_bounding"},
-                    ]
-                ],
-            },
-        }
+def test_geometry_derived_parses_roles_with_their_target_geometry():
+    geometry = GeometryDef.model_validate(_surface_geometry())
+    assert geometry.derived == DerivedDef(
+        rule="footprint",
+        areas=DerivedAreas.ONE,
+        holes=DerivedHoles.ALLOWED,
+        one_of=[
+            [
+                DerivedRoleDef(name="boundedByOuter", geometry="line"),
+                DerivedRoleDef(name="boundedByShared", geometry="line"),
+            ],
+            [
+                DerivedRoleDef(
+                    name="boundedByConditional", geometry="line", when="is_bounding"
+                )
+            ],
+        ],
     )
-
-    assert geometry.derived is not None
-    assert geometry.derived.rule == "footprint"
-    assert geometry.derived.areas is DerivedAreas.MANY
-    assert geometry.derived.holes is DerivedHoles.ALLOWED
-    assert [
-        [(role.name, role.when) for role in alternative]
-        for alternative in geometry.derived.one_of
-    ] == [[("boundedByOuter", None), ("boundedByFacade", "is_bounding")]]
-
-
-def test_geometry_derived_parses_explicit_areas_and_holes():
-    geometry = GeometryDef.model_validate(
-        {
-            "type": "MultiPolygon",
-            "derived": {
-                "rule": "footprint",
-                "areas": "one",
-                "holes": "forbidden",
-                "one_of": [["boundedByOuter"]],
-            },
-        }
-    )
-
-    assert geometry.derived is not None
-    assert geometry.derived.areas is DerivedAreas.ONE
-    assert geometry.derived.holes is DerivedHoles.FORBIDDEN
 
 
 @pytest.mark.parametrize(
     "case", DERIVED_GEOMETRY_REJECT_CASES, ids=lambda case: case.id
 )
 def test_geometry_derived_rejects_invalid_shape(case):
+    geometry = _surface_geometry()
+    geometry["derived"].update(case.set_keys)
+    for key in case.drop_keys:
+        del geometry["derived"][key]
     with pytest.raises(ValidationError, match=case.error_fragment):
-        GeometryDef.model_validate(case.geometry)
+        GeometryDef.model_validate(geometry)
 
 
 # ---------------------------------------------------------------------------
@@ -239,35 +167,32 @@ def test_geometry_derived_rejects_invalid_shape(case):
 # ---------------------------------------------------------------------------
 
 
-def test_collection_server_managed_with_valid_tokens_parses():
-    coll = CollectionDef.model_validate(
-        {
-            "name": "c",
-            "outward_identifier": "identifikasjon.lokalid",
-            "server_managed": {
-                "identifikasjon.lokalid": "outward_identifier",
-                "identifikasjon.versjonid": "timestamp_iso",
-            },
-        }
-    )
-    assert coll.outward_identifier == "identifikasjon.lokalid"
-    assert coll.server_managed["identifikasjon.versjonid"] == "timestamp_iso"
+def test_collection_server_managed_with_valid_tokens_parses(simple_description):
+    collection = simple_description["collections"][0]
+    collection["server_managed"] = {"identification.testid": "timestamp_iso"}
+    coll = CollectionDef.model_validate(collection)
+    assert coll.server_managed == {"identification.testid": "timestamp_iso"}
 
 
-def test_collection_server_managed_with_unknown_token_raises():
-    """Suspect: invalid token silently accepted if token validation is missing."""
+def test_collection_server_managed_with_unknown_token_raises(simple_description):
+    collection = simple_description["collections"][0]
+    collection["server_managed"] = {"label": "outward_identifier"}
     with pytest.raises(ValidationError, match="invalid token"):
-        CollectionDef.model_validate(
-            {"name": "c", "server_managed": {"some.field": "UNKNOWN_TOKEN"}}
-        )
+        CollectionDef.model_validate(collection)
 
 
-@pytest.mark.parametrize("name", ["id", "geometry", "crs", "CRS"])
-def test_collection_rejects_reserved_property_names(name):
+@pytest.mark.parametrize("name", ["id", "crs", "CRS"])
+def test_collection_rejects_reserved_property_names(simple_description, name):
+    collection = simple_description["collections"][0]
+    collection["fields"][0]["name"] = name
     with pytest.raises(ValidationError, match=f"property '{name}' is reserved"):
-        CollectionDef.model_validate(
-            {"name": "c", "fields": [{"name": name, "type": "string"}]}
-        )
+        CollectionDef.model_validate(collection)
+
+
+def test_any_one_geometry_may_be_named_geometry(simple_description):
+    collection = simple_description["collections"][0]
+    collection["geometries"][0]["name"] = "geometry"
+    assert CollectionDef.model_validate(collection).primary_geometry == "geometry"
 
 
 # ---------------------------------------------------------------------------
@@ -299,21 +224,6 @@ def test_dataset_without_codelists_still_parses():
 # ---------------------------------------------------------------------------
 
 
-def test_object_field_with_auto_increment_raises():
-    """Post-code suspect: auto_increment check runs after the object-branch, so a
-    type:object + auto_increment:true field raises — the error should mention
-    'auto_increment', not leave the user confused about integer fields."""
-    with pytest.raises(ValidationError, match="auto_increment"):
-        FieldDef.model_validate(
-            {
-                "name": "f",
-                "type": "object",
-                "fields": [{"name": "sub", "type": "string"}],
-                "auto_increment": True,
-            }
-        )
-
-
 def test_object_field_with_codelist_also_set_raises():
     with pytest.raises(ValidationError):
         FieldDef.model_validate(
@@ -326,11 +236,10 @@ def test_object_field_with_codelist_also_set_raises():
         )
 
 
-def test_collection_empty_server_managed_is_valid():
-    """Post-code suspect: omitting server_managed should default to empty dict."""
-    coll = CollectionDef.model_validate({"name": "c"})
-    assert coll.server_managed == {}
-    assert coll.outward_identifier is None
+def test_collection_empty_server_managed_is_valid(simple_description):
+    collection = simple_description["collections"][1]
+    coll = CollectionDef.model_validate(collection)
+    assert (coll.server_managed, coll.id) == ({}, None)
 
 
 def test_object_field_indexable_true_at_parent_level_is_valid():

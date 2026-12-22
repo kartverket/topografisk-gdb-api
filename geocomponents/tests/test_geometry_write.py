@@ -15,76 +15,37 @@ from dataclasses import dataclass
 import psycopg
 import pytest
 from conftest import _schema_conn
+from fixtures.simple_description import expected_simple_description
 
-from geocomponents.descriptions.models import ResolvedCollection, ResolvedDataset
+from geocomponents.descriptions.loader import resolve_dataset
+from geocomponents.descriptions.models import DatasetDef
 from geocomponents.schema.build import build_schema_plan
 
-# ── Minimal fixture dataset ───────────────────────────────────────────────────
+# ── Fixture dataset ───────────────────────────────────────────────────────────
 
 _DS = "test_geom"
-_DATASET = ResolvedDataset(
-    name=_DS,
-    title="Geometry write contract",
-    description="",
-    srid=4326,
-    collections=(
-        ResolvedCollection(
-            name="line",
-            title="",
-            description="",
-            feature_model="simple",
-            geometry_type="LineString",
-            fields=(),
-            relationships=(),
-        ),
-        ResolvedCollection(
-            name="mline",
-            title="",
-            description="",
-            feature_model="simple",
-            geometry_type="MultiLineString",
-            fields=(),
-            relationships=(),
-        ),
-        ResolvedCollection(
-            name="poly",
-            title="",
-            description="",
-            feature_model="simple",
-            geometry_type="Polygon",
-            fields=(),
-            relationships=(),
-        ),
-        ResolvedCollection(
-            name="mpoly",
-            title="",
-            description="",
-            feature_model="simple",
-            geometry_type="MultiPolygon",
-            fields=(),
-            relationships=(),
-        ),
-        ResolvedCollection(
-            name="pt",
-            title="",
-            description="",
-            feature_model="simple",
-            geometry_type="Point",
-            fields=(),
-            relationships=(),
-        ),
-        ResolvedCollection(
-            name="nullable_line",
-            title="",
-            description="",
-            feature_model="simple",
-            geometry_type="LineString",
-            fields=(),
-            relationships=(),
-            geometry_required=False,
-        ),
-    ),
-)
+# One collection per geometry type: copies of the simple fixture's plain
+# collection with only the geometry changed.
+_GEOMETRY_BY_COLLECTION = {
+    "line": {"type": "LineString"},
+    "mline": {"type": "MultiLineString"},
+    "poly": {"type": "Polygon"},
+    "mpoly": {"type": "MultiPolygon"},
+    "pt": {"type": "Point"},
+    "nullable_line": {"type": "LineString", "required": False},
+}
+
+
+def _geometry_dataset():
+    description = expected_simple_description()
+    plain = description["collections"][1]
+    description["name"] = _DS
+    description["collections"] = [
+        {**plain, "name": name, "geometries": [{"name": "geometry", **geometry}]}
+        for name, geometry in _GEOMETRY_BY_COLLECTION.items()
+    ]
+    return resolve_dataset(DatasetDef.model_validate(description))
+
 
 # ── Geometry constants ────────────────────────────────────────────────────────
 
@@ -165,7 +126,7 @@ _REJECTED = [c for c in CASES if c.expected_sqlstate is not None]
 
 @pytest.fixture(scope="module")
 def geom_conn(db):
-    with _schema_conn(db, build_schema_plan(_DATASET)) as conn:
+    with _schema_conn(db, build_schema_plan(_geometry_dataset())) as conn:
         yield conn
 
 

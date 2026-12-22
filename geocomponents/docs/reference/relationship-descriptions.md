@@ -1,5 +1,7 @@
 # Relationship descriptions
 
+> **Work in progress:** Relationships are subject to change.
+
 An entry in a collection's `relationships` list declares a link from that collection to another collection in the same dataset.
 The collection owning the `relationships` property is called the `source` while the collection referred to is called the `target`.
 Relationships are stored on properties of the `source` feature.
@@ -18,19 +20,19 @@ name: example
 srid: 4326
 collections:
   - name: building
-    geometry: { type: MultiPolygon }
+    geometries: [{name: area, type: MultiPolygon}]
     relationships:
       - property: parcels
         target: parcel
   - name: parcel
-    geometry: { type: MultiPolygon }
+    geometries: [{name: area, type: MultiPolygon}]
 ```
 
 ## Feature representation
 
 In a source feature, a relationship appears under the specified property as an array of objects.
-Each object contains `featuretype` with the target collection name and an identifier key: `id` by default, or the leaf of the target collection's `outward_identifier` path.
-For example, a `building` feature linked to a `parcel` without an outward identifier looks like this:
+Each object contains `featuretype` with the target collection name and an identifier key: `id` by default, or the last segment of the target collection's [`id` path](./collection-descriptions.md).
+For example, a `building` feature linked to a `parcel` without an `id` path looks like this:
 
 ```json
 {
@@ -51,7 +53,7 @@ For example, a `building` feature linked to a `parcel` without an outward identi
 Link writes validate the array, target collection, identifier key, and target feature.
 For `feature_model: topology` collections, writes go through `ogc.transaction`, not direct single-feature writes.
 
-If the target collection declares `outward_identifier: identifikasjon.lokalid`, its links use `lokalid` instead of `id`:
+If the target collection declares `id: identifikasjon.lokalid`, its links use `lokalid` instead of `id`:
 
 ```json
 {"parcels": [{"featuretype": "parcel", "lokalid": "153394d7-c0ef-4444-9c7f-d0f38801a17a"}]}

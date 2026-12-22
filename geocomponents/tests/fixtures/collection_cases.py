@@ -1,6 +1,6 @@
 """Description-driven cases for the contract suites.
 
-Shared inputs come from the resolved YAML declarations in descriptions/.
+Shared inputs come from the simple and topology fixture datasets.
 """
 
 from __future__ import annotations
@@ -12,6 +12,11 @@ from fixtures.description_cache import resolved_datasets
 from geocomponents.descriptions.models import ResolvedCollection, ResolvedDataset
 
 DATASETS: tuple[ResolvedDataset, ...] = resolved_datasets()
+
+# Names in the simple fixture: a plain collection and one with an id path.
+SIMPLE_DATASET = "EksempelDatasett"
+PLAIN = "NårwegiænØbject"
+WITH_ID = "with_id"
 
 
 @dataclass(frozen=True)

@@ -1,3 +1,4 @@
+from dataclasses import replace
 from pathlib import Path
 
 import yaml
@@ -6,9 +7,6 @@ from fixtures.description_cache import resolved_dataset
 from geocomponents.descriptions.loader import resolve_dataset
 from geocomponents.descriptions.models import (
     DatasetDef,
-    ResolvedCollection,
-    ResolvedDataset,
-    ResolvedField,
 )
 from geocomponents.schema.build import build_schema_plan
 from geocomponents.schema.functions import (
@@ -38,37 +36,8 @@ TOPOLOGY_FIXTURE = (
 )
 
 
-def _plan(name="cadastre"):
+def _plan(name="topology"):
     return build_schema_plan(resolved_dataset(name))
-
-
-def _synthetic_plan(
-    *,
-    fields: tuple[ResolvedField, ...],
-    geometry_type: str = "Point",
-    srid: int = 4326,
-    has_z: bool = False,
-) -> SchemaPlan:
-    return build_schema_plan(
-        ResolvedDataset(
-            name="x",
-            title="X",
-            description="",
-            srid=srid,
-            collections=(
-                ResolvedCollection(
-                    name="c",
-                    title="C",
-                    description="",
-                    feature_model="simple",
-                    geometry_type=geometry_type,
-                    has_z=has_z,
-                    fields=fields,
-                    relationships=(),
-                ),
-            ),
-        )
-    )
 
 
 def _topology_fixture_plan() -> SchemaPlan:
@@ -89,7 +58,13 @@ def test_dispatch_layer_is_dataset_agnostic_no_table_names_leak():
     sql = "\n".join(dispatch_statements())
     # The dispatch layer is fixed/generic: it must not mention any concrete
     # dataset, collection or table name.
-    for leaked in ("cadastre", "parcels", "buildings", "blocks", "hydro", "rivers"):
+    for leaked in (
+        "EksempelDatasett",
+        "with_id",
+        "NårwegiænØbject",
+        "border1",
+        "NotatÅ",
+    ):
         assert leaked not in sql
 
 
@@ -120,9 +95,9 @@ def test_internal_functions_match_each_collections_declared_operations():
 
 def test_topology_collection_has_internal_write_functions_for_transaction_path():
     plan = _plan()
-    blocks = next(c for c in plan.collections if c.collection_name == "blocks")
-    assert blocks.feature_model == "topology"
-    assert set(blocks.functions) == set(READ_OPS) | {
+    note = next(c for c in plan.collections if c.collection_name == "NotatÅ")
+    assert note.feature_model == "topology"
+    assert set(note.functions) == set(READ_OPS) | {
         "create",
         "replace",
         "update",
@@ -130,34 +105,24 @@ def test_topology_collection_has_internal_write_functions_for_transaction_path()
     }
 
 
-def test_create_function_omits_auto_increment_fields():
-    plan = _synthetic_plan(
-        fields=(
-            ResolvedField("objid", "integer", required=True, auto_increment=True),
-            ResolvedField("medium", "text"),
+def test_has_z_geometries_force_3d_on_ingest(simple_description):
+    simple_description["srid"] = 25832
+    simple_description["collections"][1]["geometries"][0]["has_z"] = True
+    plan = build_schema_plan(
+        resolve_dataset(DatasetDef.model_validate(simple_description))
+    )
+    by_collection = [
+        "\n".join(
+            s for s in function_statements(plan) if f"_{c.collection_name}_create" in s
         )
-    )
-    platform = plan.collections[0]
-    create_sql = next(
-        stmt
-        for stmt in function_statements(plan)
-        if f"function {qualified(platform.functions['create'])}(" in stmt
-    )
-    insert_columns = create_sql.split("values", maxsplit=1)[0]
-    assert '"objid"' not in insert_columns
-
-
-def test_has_z_collections_force_3d_on_ingest():
-    plan = _plan("fkb_bane")
-    sql = "\n".join(function_statements(plan))
-    assert (
+        for c in plan.collections
+    ]
+    forced = (
         "ST_Force3D(case when jsonb_typeof(feature->'geometry') = 'object' "
         "then topogdb.geometry_from_geojson(feature->'geometry', "
-        "coalesce(crs, 5973), 5973) else null end)" in sql
+        "coalesce(crs, 25832), 25832) else null end)"
     )
-
-    cadastre_sql = "\n".join(function_statements(_plan("cadastre")))
-    assert "ST_Force3D(" not in cadastre_sql
+    assert [forced in sql for sql in by_collection] == [False, True, False]
 
 
 def test_derived_footprint_is_built_only_in_measure_function():
@@ -210,7 +175,8 @@ def _plan_with_field_named(field_name: str) -> SchemaPlan:
             ),
             ColumnPlan(field_name, "text"),
         ),
-        geometry=GeometryColumnPlan("geometry", "Point", 4326),
+        geometries=(GeometryColumnPlan("geometry", "Point", 4326),),
+        primary_geometry="geometry",
     )
     coll = CollectionPlan(
         collection_name="c",
@@ -308,17 +274,23 @@ def _table_with_cols(*extra: ColumnPlan) -> TablePlan:
             ),
             *extra,
         ),
-        geometry=GeometryColumnPlan("geometry", "Point", 4326),
+        geometries=(GeometryColumnPlan("geometry", "Point", 4326),),
+        primary_geometry="geometry",
     )
 
 
-def test_properties_object_jsonb_with_id_inject_key_merges_row_id():
-    """Suspect: id_inject_key must produce a || jsonb_build_object(key, id::text)
-    merge so the row UUID appears as a named sub-field on read without being stored."""
-    table = _table_with_cols(ColumnPlan("ids", "jsonb", id_inject_key="lokalid"))
-    sql = _properties_object(table, "t")
-    assert "jsonb_build_object('lokalid'" in sql
-    assert 't."id"::text' in sql
+def test_properties_object_projects_row_id_into_nested_id_path():
+    table = replace(
+        _table_with_cols(ColumnPlan("ids", "jsonb")), id_path=("ids", "lokalid")
+    )
+    assert "'ids', (t.\"ids\" || jsonb_build_object('lokalid', t.\"id\"::text))" in (
+        _properties_object(table, "t")
+    )
+
+
+def test_properties_object_projects_row_id_into_top_level_id_path():
+    table = replace(_table_with_cols(), id_path=("lokalid",))
+    assert "'lokalid', t.\"id\"::text" in _properties_object(table, "t")
 
 
 def test_properties_object_scalar_column_not_affected_by_inject_logic():
@@ -450,3 +422,25 @@ def test_server_write_col_always_updated_in_patch_not_behind_case_when():
     # server_write_expr column must appear in SET without a CASE WHEN guard.
     assert '"oppdateringsdato" = now()' in update
     assert "case when" not in update.split('"oppdateringsdato"')[1].split("\n")[0]
+
+
+def test_footprint_members_read_the_geometry_each_role_names():
+    raw = yaml.safe_load(TOPOLOGY_FIXTURE.read_text(encoding="utf-8"))
+    border1 = next(c for c in raw["collections"] if c["name"] == "border1")
+    border1["geometries"][0]["name"] = "grense"
+    for collection in raw["collections"][:2]:
+        for alternative in collection["geometries"][0]["derived"]["one_of"]:
+            for role in alternative:
+                if role["name"] == "boundedByOuter":
+                    role["geometry"] = "grense"
+    plan = build_schema_plan(resolve_dataset(DatasetDef.model_validate(raw)))
+    members = next(
+        stmt
+        for stmt in function_statements(plan)
+        if 'function "topology"."_surface_footprint_members"(' in stmt
+    )
+    assert [line.strip() for line in members.splitlines() if "as geom" in line] == [
+        't."grense" as geom',
+        't."line" as geom',
+        't."line" as geom',
+    ]

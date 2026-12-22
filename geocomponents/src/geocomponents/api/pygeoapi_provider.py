@@ -519,7 +519,10 @@ def _build_starlette_app(api_: API) -> Starlette:  # noqa: C901, refactoring sta
             lambda provider, body, crs: provider.create(body, content_crs=crs),
             lambda fid: Response(
                 status_code=201,
-                headers={"Location": f"{api_.get_collections_url()}/{cid}/items/{fid}"},
+                headers={
+                    "Location": f"{api_.get_collections_url()}/"
+                    f"{quote(cid, safe='')}/items/{fid}"
+                },
             ),
         )
 

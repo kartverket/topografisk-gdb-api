@@ -1,20 +1,22 @@
-"""Shared parsed description cache for the test harness."""
+"""The fixture datasets every DB-backed suite shares, parsed once."""
 
 from __future__ import annotations
 
 from functools import cache
 from pathlib import Path
 
-from geocomponents.descriptions.loader import load_resolved_datasets
+from geocomponents.descriptions.loader import load_dataset, resolve_dataset
 from geocomponents.descriptions.models import ResolvedDataset
 
-# TODO: Use dedicated test descriptions instead of the repository's examples.
-DESCRIPTIONS_DIR = Path(__file__).resolve().parents[3] / "descriptions"
+FIXTURES_DIR = Path(__file__).resolve().parent
+FIXTURE_FILES = ("simple_features.yaml", "topology_fixture.yaml")
 
 
 @cache
 def resolved_datasets() -> tuple[ResolvedDataset, ...]:
-    return tuple(load_resolved_datasets(DESCRIPTIONS_DIR))
+    return tuple(
+        resolve_dataset(load_dataset(FIXTURES_DIR / name)) for name in FIXTURE_FILES
+    )
 
 
 def resolved_dataset(name: str) -> ResolvedDataset:

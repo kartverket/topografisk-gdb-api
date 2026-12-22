@@ -21,7 +21,7 @@ The document contains following fields:
 | `transaction[].feature` | GeoJSON feature to write for `insert`, `update`, or `replace`; not used for `delete`. Coordinates are in the dataset's storage CRS. |
 | `transaction[].id` | ID of the existing feature for `update`, `replace`, or `delete`. For `insert`, supply the UUID as `feature.id` to choose the new feature's ID. |
 
-Later items in the same document can refer to that feature by its ID or `outward_identifier`.
+Later items in the same document can refer to that feature by its ID or the value at its [`id` path](./collection-descriptions.md).
 Items must be ordered so that a referenced target exists when its link is written.
 See example document below:
 

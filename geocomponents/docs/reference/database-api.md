@@ -17,8 +17,8 @@ The schema is based on the OGC Features Schemas Standard draft and gives a JSON 
 | `type`, `format`, `maxLength` | From the applied column type; nested fields use their declared type. |
 | `format: geometry-<type>` | Geometry properties, without `type`. |
 | `enum` | Codelist values. |
-| `x-ogc-role: id` | The outward identifier when the collection declares one, otherwise `id`. |
-| `x-ogc-role: primary-geometry` | The geometry property. |
+| `x-ogc-role: id` | The field at the collection's [`id` path](./collection-descriptions.md) when it declares one, otherwise `id`. |
+| `x-ogc-role: primary-geometry` | The primary geometry; other geometries have no role. |
 | `x-ogc-role: reference`, `x-ogc-collectionId` | Items of a relationship property, an array of UUIDs. |
 | `readOnly: true` | Properties that write functions do not accept: server-managed fields and derived geometry. |
 | `required` | Properties clients must send: not nullable and not filled by the server. Nested objects list their own `required`. |
@@ -33,7 +33,8 @@ Optional properties are left out of `required`; property types never include `nu
 | `ogc.feature_items` | `dataset text, collection text, bbox float8[] = NULL, lim int = 10, off int = 0, with_matched boolean = true, crs int = NULL` | List features in a collection, optionally filtering by bounding box and paginating with limit and offset. | `jsonb` GeoJSON FeatureCollection |
 | `ogc.feature_item` | `dataset text, collection text, fid uuid, crs int = NULL` | Get a feature by its ID. | `jsonb` GeoJSON Feature, or `NULL` if absent |
 
-`bbox` is in the dataset's storage CRS.
+`bbox` is in the dataset's storage CRS and filters on the primary geometry.
+GeoJSON features carry the primary geometry in `geometry` and other geometries in `properties`.
 `crs` is the EPSG SRID to return geometries in; `NULL` returns the storage CRS.
 
 ## Write features
@@ -50,9 +51,10 @@ Geometries are stored in the storage CRS.
 Coordinates that cannot be transformed from `content_crs` raise `P0001`.
 
 `feature_create`, `feature_replace`, `feature_update`, and `feature_delete` are single-feature operations for collections with `feature_model: simple` (the default).
-`feature_create` does not require an identifier: it generates a UUID when none is supplied.
 OGC API Features Part 4 permits a server to either use or ignore an ID supplied in a POST create body.
-`feature_create` allows a user to supply an id by accepting a supplied GeoJSON `id` (or an `outward_identifier` value) as the new row ID; if both are supplied, they must match.
+`feature_create` either uses a supplied id or generates a UUID if none is supplied.
+A user can supply id via GeoJSON `id` or at the collection's `id` path; if both are supplied, they must match.
+On replace and update, a value at the id path is optional but must equal fid; the feature ID cannot change.
 For HTTP PUT, the resource ID comes from the URL, `feature_replace` receives that ID separately as `fid`.
 
 Direct writes to `feature_model: topology` collections are rejected.

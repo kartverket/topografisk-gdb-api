@@ -8,15 +8,17 @@ collections:
     title: Surface
     description: ''
     feature_model: topology
-    geometry:
-      type: MultiPolygon
-      derived:
-        rule: footprint
-        areas: one
-        holes: allowed
-        one_of:
-          - [boundedByOuter, boundedByShared]
-          - [{name: boundedByConditional, when: is_bounding}]
+    geometries:
+      - name: area
+        type: MultiPolygon
+        derived:
+          rule: footprint
+          areas: one
+          holes: allowed
+          one_of:
+            - - {name: boundedByOuter, geometry: line}
+              - {name: boundedByShared, geometry: line}
+            - - {name: boundedByConditional, geometry: line, when: is_bounding}
     relationships:
       - property: boundedByOuter
         target: border1
@@ -31,15 +33,16 @@ collections:
     title: Surface2
     description: ''
     feature_model: topology
-    geometry:
-      type: MultiPolygon
-      required: false
-      derived:
-        rule: footprint
-        areas: many
-        holes: forbidden
-        one_of:
-          - [boundedByOuter]
+    geometries:
+      - name: area
+        type: MultiPolygon
+        required: false
+        derived:
+          rule: footprint
+          areas: many
+          holes: forbidden
+          one_of:
+            - - {name: boundedByOuter, geometry: line}
     relationships:
       - property: boundedByOuter
         target: border1
@@ -49,9 +52,10 @@ collections:
     description: ''
     feature_model: topology
     bounds: 1
-    geometry:
-      type: LineString
-    outward_identifier: identifikasjon.lokalid
+    geometries:
+      - name: line
+        type: LineString
+    id: identifikasjon.lokalid
     fields:
       - name: label
         type: string
@@ -66,9 +70,10 @@ collections:
     description: ''
     feature_model: topology
     bounds: 2
-    geometry:
-      type: LineString
-    outward_identifier: identifikasjon.lokalid
+    geometries:
+      - name: line
+        type: LineString
+    id: identifikasjon.lokalid
     fields:
       - name: identifikasjon
         type: object
@@ -80,17 +85,19 @@ collections:
     title: NotatÅ
     description: ''
     feature_model: topology
-    geometry:
-      type: LineString
-      required: false
+    geometries:
+      - name: line
+        type: LineString
+        required: false
 
   - name: border4
     title: Border4
     description: ''
     feature_model: topology
     bounds: 1
-    geometry:
-      type: LineString
+    geometries:
+      - name: line
+        type: LineString
     fields:
       - name: is_bounding
         type: boolean

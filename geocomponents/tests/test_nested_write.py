@@ -24,8 +24,8 @@ _DATASET = resolve_dataset(
             "collections": [
                 {
                     "name": _COLL,
-                    "geometry": {"type": "Point"},
-                    "outward_identifier": "identification.localid",
+                    "geometries": [{"name": "position", "type": "Point"}],
+                    "id": "identification.localid",
                     "server_managed": {"identification.versionid": "timestamp_iso"},
                     "fields": [
                         {

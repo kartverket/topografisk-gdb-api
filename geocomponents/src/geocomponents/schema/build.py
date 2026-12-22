@@ -4,7 +4,7 @@ Mapping rules (the heart of "description owns the names"):
 
 * dataset            -> PostgreSQL schema (named after the dataset)
 * collection         -> table inside that schema
-* every collection   -> id (uuid PK) + geometry column
+* every collection   -> id (uuid PK) + one column per geometry
 * declared fields    -> attribute columns
 * relationship       -> rows in ``<ds>.association_role``
 * each collection    -> one function name per operation (``<table>_<op>``)
@@ -16,6 +16,7 @@ from geocomponents.descriptions.models import (
     ResolvedCollection,
     ResolvedDataset,
     ResolvedField,
+    ResolvedGeometry,
     ResolvedRelationship,
 )
 from geocomponents.schema.plan import (
@@ -41,18 +42,6 @@ from geocomponents.schema.plan import (
 _SCALAR_SERVER_WRITE: dict[str, str] = {
     "timestamp_iso": "now()",
 }
-
-
-def _feature_property_text_expr(dot_path: str) -> str:
-    parts = dot_path.split(".")
-    if len(parts) == 1:
-        return f"(feature->'properties'->>'{parts[0]}')"
-
-    head, *tail = parts
-    expr = f"feature->'properties'->'{head}'"
-    for part in tail[:-1]:
-        expr = f"({expr}->'{part}')"
-    return f"({expr}->>'{tail[-1]}')"
 
 
 def _standard_columns() -> list[ColumnPlan]:
@@ -88,45 +77,29 @@ def _nested_field_plan(
     )
 
 
-def _build_jsonb_column(coll: ResolvedCollection, fld: ResolvedField):
+def _build_jsonb_column(
+    coll: ResolvedCollection, fld: ResolvedField
+):  # Nested objects one level deep. Remove constraint in #192, #244
     server_supplied_paths = set(coll.server_managed_paths)
-    if coll.outward_identifier_path is not None:
-        server_supplied_paths.add(coll.outward_identifier_path)
-    # Translate server_managed_paths entries for this field into
-    # ColumnPlan injection metadata.  Only consider paths whose first
-    # dot-segment matches this field's name.
     strip_keys: list[str] = []
-    id_inject_key: str | None = None
     write_inject: list[tuple[str, str]] = []
 
     for path, rule in coll.server_managed_paths.items():
         parts = path.split(".", 1)
-        if len(parts) == 2 and parts[0] == fld.name:  # noqa: PLR2004
-            sub_key = parts[1]
-            if rule == "outward_identifier":
-                strip_keys.append(sub_key)
-                id_inject_key = sub_key
-            elif rule == "timestamp_iso":
-                strip_keys.append(sub_key)
-                write_inject.append((sub_key, "now()::text"))
+        if len(parts) == 2 and parts[0] == fld.name and rule == "timestamp_iso":  # noqa: PLR2004
+            strip_keys.append(parts[1])
+            write_inject.append((parts[1], "now()::text"))
 
-    # The standalone `outward_identifier:` key is stored separately from
-    # `server_managed_paths`.  If it targets a sub-field of this JSONB
-    # column, apply the same strip-on-write / inject-on-read behavior.
-    if coll.outward_identifier_path is not None:
-        oi_parts = coll.outward_identifier_path.split(".", 1)
-        if len(oi_parts) == 2 and oi_parts[0] == fld.name:  # noqa: PLR2004
-            sub_key = oi_parts[1]
-            if sub_key not in strip_keys:
-                strip_keys.append(sub_key)
-            id_inject_key = sub_key
+    # A nested id key is projected from the row id on read, never stored.
+    if coll.id_path and coll.id_path[:-1] == (fld.name,):
+        server_supplied_paths.add(".".join(coll.id_path))
+        strip_keys.append(coll.id_path[-1])
 
     return ColumnPlan(
         fld.name,
         fld.sql_type,
         nullable=not fld.required,
         strip_keys=tuple(strip_keys),
-        id_inject_key=id_inject_key,
         write_inject=tuple(write_inject),
         nested_fields=tuple(
             _nested_field_plan(
@@ -144,6 +117,8 @@ def _build_table(schema: str, coll: ResolvedCollection, srid: int) -> TablePlan:
     indexes: list[IndexPlan] = []
 
     for fld in coll.fields:
+        if coll.id_path == (fld.name,):
+            continue
         if fld.sql_type == "jsonb":
             jsonb_column = _build_jsonb_column(coll, fld)
             columns.append(jsonb_column)
@@ -155,31 +130,15 @@ def _build_table(schema: str, coll: ResolvedCollection, srid: int) -> TablePlan:
                     expr = f"(\"{fld.name}\"->>'{sf.name}')"
                     indexes.append(IndexPlan(expr))
         else:
-            # Check for single-segment server_managed path matching this field.
-            server_write_expr: str | None = None
-            if fld.name in coll.server_managed_paths:
-                server_managed_rule = coll.server_managed_paths[fld.name]
-                if server_managed_rule == "outward_identifier":
-                    if coll.outward_identifier_path is None:
-                        msg = (
-                            f"collection '{coll.name}' uses server_managed outward_identifier "
-                            f"for field '{fld.name}' without an outward_identifier path"
-                        )
-                        raise ValueError(msg)
-                    server_write_expr = _feature_property_text_expr(
-                        coll.outward_identifier_path
-                    )
-                else:
-                    server_write_expr = _SCALAR_SERVER_WRITE.get(server_managed_rule)
+            server_managed_rule = coll.server_managed_paths.get(fld.name)
             columns.append(
                 ColumnPlan(
                     fld.name,
                     fld.sql_type,
                     nullable=not fld.required,
-                    auto_increment=fld.auto_increment,
                     max_length=fld.max_length,
                     codelist_values=fld.codelist_values,
-                    server_write_expr=server_write_expr,
+                    server_write_expr=_SCALAR_SERVER_WRITE.get(server_managed_rule),
                 )
             )
             if fld.indexable:
@@ -187,20 +146,26 @@ def _build_table(schema: str, coll: ResolvedCollection, srid: int) -> TablePlan:
 
     foreign_keys: list[ForeignKeyPlan] = []
 
-    geometry = GeometryColumnPlan(
-        name=coll.geometry_field,
-        geometry_type=coll.geometry_type,
-        srid=srid,
-        has_z=coll.has_z,
-        nullable=(coll.derived is not None) or (not coll.geometry_required),
+    geometries = tuple(
+        GeometryColumnPlan(
+            name=geom.name,
+            geometry_type=geom.geometry_type,
+            srid=srid,
+            has_z=geom.has_z,
+            nullable=(geom.derived is not None) or (not geom.required),
+            writable=geom.derived is None,
+        )
+        for geom in coll.geometries
     )
     return TablePlan(
         schema=schema,
         name=coll.name,
         columns=tuple(columns),
-        geometry=geometry,
+        geometries=geometries,
+        primary_geometry=coll.primary_geometry,
         foreign_keys=tuple(foreign_keys),
         indexes=tuple(indexes),
+        id_path=coll.id_path,
     )
 
 
@@ -209,39 +174,45 @@ def _build_role(
     schema: str,
     target_coll: ResolvedCollection,
 ) -> CollectionRolePlan:
-    oi_path = target_coll.outward_identifier_path
-    oi_leaf = oi_path.rsplit(".", 1)[-1] if oi_path else "id"
-    # Wire value is now always the uuid (OI = id); look up by primary key.
-    oi_lookup_cond = f"\"id\" = (_elem->>'{oi_leaf}')::uuid"
+    id_leaf = target_coll.id_path[-1] if target_coll.id_path else "id"
+    id_lookup_cond = f"\"id\" = (_elem->>'{id_leaf}')::uuid"
     return CollectionRolePlan(
         property=rel.property,
         target_collection=rel.target,
         target_table=f"{schema}.{rel.target}",
-        oi_leaf=oi_leaf,
-        oi_lookup_cond=oi_lookup_cond,
+        id_leaf=id_leaf,
+        id_lookup_cond=id_lookup_cond,
     )
 
 
+def _derived_geometry(coll: ResolvedCollection) -> ResolvedGeometry | None:
+    return next((g for g in coll.geometries if g.derived is not None), None)
+
+
 def _build_derived(coll: ResolvedCollection, schema: str) -> DerivedPlan | None:
-    if coll.derived is None:
+    geometry = _derived_geometry(coll)
+    if geometry is None:
         return None
+    derived = geometry.derived
     one_of = tuple(
         tuple(
             DerivedRolePlan(
                 property=role.property,
                 target_collection=role.target,
                 target_table=f"{schema}.{role.target}",
+                target_geometry=role.target_geometry,
                 when_field=role.when_field,
             )
             for role in alternative
         )
-        for alternative in coll.derived.one_of
+        for alternative in derived.one_of
     )
     return DerivedPlan(
-        rule=coll.derived.rule,
-        required=coll.geometry_required,
-        areas=coll.derived.areas,
-        holes=coll.derived.holes,
+        rule=derived.rule,
+        geometry=geometry.name,
+        required=geometry.required,
+        areas=derived.areas,
+        holes=derived.holes,
         one_of=one_of,
     )
 
@@ -249,11 +220,12 @@ def _build_derived(coll: ResolvedCollection, schema: str) -> DerivedPlan | None:
 def _build_footprint_owner_roles(
     coll: ResolvedCollection, schema: str
 ) -> tuple[FootprintOwnerRolePlan, ...]:
-    if coll.derived is None or coll.derived.rule != "footprint":
+    geometry = _derived_geometry(coll)
+    if geometry is None or geometry.derived.rule != "footprint":
         return ()
 
     roles_by_property: dict[str, FootprintOwnerRolePlan] = {}
-    for alternative in coll.derived.one_of:
+    for alternative in geometry.derived.one_of:
         for role in alternative:
             roles_by_property.setdefault(
                 role.property,
