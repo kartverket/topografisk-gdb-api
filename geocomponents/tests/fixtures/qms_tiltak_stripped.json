@@ -1,0 +1,62 @@
+{
+  "Objektkatalog": {
+    "Kortnavn": "FKBTiltak",
+    "ObjektkatalogFullstendigNavn": "FKB-Tiltak",
+    "Versjon": "5.1"
+  },
+  "DefaultAttributeTypes": [
+    {
+      "UUID": "type-code",
+      "TypeName": "Tiltakstype",
+      "CodeList": [{"Value": "N"}, {"Value": "E"}]
+    }
+  ],
+  "FeatureTypes": [
+    {
+      "Name": "BygningTiltak",
+      "Description": "Bygningstiltak",
+      "GeometryTypes": [
+        {"Name": "område", "Type": "GM_Surface", "MultiplicityMin": 0},
+        {"Name": "posisjon", "Type": "GM_Point", "MultiplicityMin": 0}
+      ],
+      "AttributeTypes": [
+        {
+          "Name": "identifikasjon",
+          "Type": "Struct",
+          "MultiplicityMin": 1,
+          "AttributeTypes": [
+            {"Name": "lokalId", "Type": "String", "MultiplicityMin": 1},
+            {"Name": "versjonId", "Type": "String", "MultiplicityMin": 0}
+          ]
+        },
+        {"Name": "tiltakstype", "Type": "CodeList", "UUID": "type-code"},
+        {"Name": "oppdateringsdato", "Type": "DateTime"}
+      ],
+      "Roles": [
+        {
+          "Name": "beskriverTakform",
+          "TargetType": "BygningKnekklinje",
+          "Navigable": "Navigable"
+        }
+      ]
+    },
+    {
+      "Name": "BygningKnekklinje",
+      "GeometryTypes": [
+        {"Name": "grense", "Type": "GM_Curve", "MultiplicityMin": 1}
+      ],
+      "AttributeTypes": [
+        {
+          "Name": "identifikasjon",
+          "Type": "Struct",
+          "AttributeTypes": [
+            {"Name": "lokalId", "Type": "String"},
+            {"Name": "versjonId", "Type": "String"}
+          ]
+        },
+        {"Name": "oppdateringsdato", "Type": "DateTime"}
+      ],
+      "Roles": []
+    }
+  ]
+}

@@ -57,11 +57,11 @@ def descriptions_dir() -> Path:
     if configured := os.environ.get("GEOCOMPONENTS_DESCRIPTIONS"):
         return Path(configured)
 
-    shared_repo_descriptions = _REPO_ROOT / "descriptions"
+    shared_repo_descriptions = _REPO_ROOT / "models" / "example-descriptions"
     if shared_repo_descriptions.exists():
         return shared_repo_descriptions
 
-    return Path("descriptions")
+    return Path("models/example-descriptions")
 
 
 def public_base_url() -> str:

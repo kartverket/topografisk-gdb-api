@@ -20,9 +20,21 @@ from dataclasses import dataclass, field
 from enum import StrEnum
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    StrictBool,
+    StrictInt,
+    StringConstraints,
+    model_validator,
+)
 
-from geocomponents.descriptions.naming import LegalName, validate_unique_names
+from geocomponents.descriptions.naming import (
+    LegalDotName,
+    LegalName,
+    validate_unique_names,
+)
 
 # --------------------------------------------------------------------------
 # Builtin scalar types -> PostgreSQL column types.
@@ -287,6 +299,58 @@ class DatasetDef(BaseModel):
             (codelist.name for codelist in self.codelists),
             where=f"dataset {self.name!r} codelists",
         )
+        return self
+
+
+class DomainGeneralDef(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    srid: StrictInt
+    has_z: StrictBool
+    id: LegalDotName | None = None
+    server_managed: dict[LegalDotName, str] = Field(default_factory=dict)
+
+    @model_validator(mode="after")
+    def _validate_paths(self):
+        validate_unique_names(
+            self.server_managed, where="domain general server_managed"
+        )
+        return self
+
+
+class DomainCollectionDef(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    id: LegalDotName | None = None
+    primary_geometry: LegalName | None = None
+    server_managed: dict[LegalDotName, str] = Field(default_factory=dict)
+
+    @model_validator(mode="after")
+    def _validate_paths(self):
+        validate_unique_names(
+            self.server_managed, where="domain collection server_managed"
+        )
+        return self
+
+
+class DomainDef(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    general: DomainGeneralDef
+    collections: dict[LegalName, DomainCollectionDef] = Field(default_factory=dict)
+
+    @model_validator(mode="after")
+    def _validate_conflicts(self):
+        validate_unique_names(self.collections, where="domain collections")
+        for name, collection in self.collections.items():
+            if self.general.id is not None and collection.id is not None:
+                raise ValueError(
+                    f"collection {name!r}: id conflicts with domain.general"
+                )
+            validate_unique_names(
+                [*self.general.server_managed, *collection.server_managed],
+                where=f"collection {name!r} server_managed",
+            )
         return self
 
 
