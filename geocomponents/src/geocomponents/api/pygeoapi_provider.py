@@ -99,8 +99,7 @@ def _collection_resource(
                 "data": dsn,
                 "id_field": coll.id_field,
                 "geom_field": primary_geometry(schema)[0],
-                # Writes only for simple-feature collections (topology = reads only).
-                "editable": coll.supports_crud,
+                "editable": True,
                 # OGC identifiers carried to the provider (no physical names):
                 "dataset": dataset.name,
                 "collection": coll.name,
@@ -232,22 +231,10 @@ async def _execute(api_: API, fn, request: Request, *args, skip_valid_check=Fals
     return Response(content, status_code=status, headers=headers)
 
 
-def _not_editable() -> Response:
-    """Uniform 405 for writes on non-editable (topology) collections.
-
-    405 is the OGC-sanctioned response when a resource only supports GET
-    (Features Part 4 §7 error codes). pygeoapi itself returns 400 for
-    non-editable providers, so we intercept writes to give the honest 405. CRUD
-    on shared geometry will later arrive via processes + Part 11 (Transactions).
-    """
+def _collection_not_found(cid: str) -> Response:
     return JSONResponse(
-        {
-            "code": "MethodNotAllowed",
-            "description": "Collection is not editable (topology / shared geometry)",
-        },
-        status_code=405,
-        # RFC 9110 §15.5.6: Allow must list every method the resource supports.
-        headers={"Allow": "GET, HEAD, OPTIONS"},
+        {"code": "NotFound", "description": f"collection {cid} not found"},
+        status_code=404,
     )
 
 
@@ -373,10 +360,7 @@ def _collection_schema_endpoint(api_: API, schema_key: str):
         cid = request.path_params["collection_id"]
         res = api_.config["resources"].get(cid)
         if res is None or res["type"] != "collection":
-            return JSONResponse(
-                {"code": "NotFound", "description": f"collection {cid} not found"},
-                status_code=404,
-            )
+            return _collection_not_found(cid)
         return JSONResponse(res[schema_key], media_type="application/schema+json")
 
     return endpoint
@@ -457,11 +441,8 @@ async def _write_feature(
 
 def _build_starlette_app(api_: API) -> Starlette:  # noqa: C901, refactoring starlette initialization was out of scope when rule was added
     def _resource(cid):
-        return api_.config["resources"].get(cid)
-
-    def _editable(cid) -> bool:
-        res = _resource(cid)
-        return bool(res and res["providers"][0].get("editable"))
+        res = api_.config["resources"].get(cid)
+        return res if res is not None and res["type"] == "collection" else None
 
     async def landing(request: Request):
         return await _execute(api_, core_api.landing_page, request)
@@ -470,9 +451,6 @@ def _build_starlette_app(api_: API) -> Starlette:  # noqa: C901, refactoring sta
         return await _execute(api_, core_api.openapi_, request)
 
     async def conformance(request: Request):
-        # No dataset-wide suppression: a dataset may declare Part 4 conformance
-        # even with topology collections, because those collections are marked
-        # non-editable and return 405 on writes (per OGC Features Part 4).
         return await _execute(api_, core_api.conformance, request)
 
     async def collections(request: Request):
@@ -497,9 +475,9 @@ def _build_starlette_app(api_: API) -> Starlette:  # noqa: C901, refactoring sta
         )
 
     async def _options_items(_request: Request, cid):
-        # POST advertised only when editable.
-        write_verbs = ", POST" if _editable(cid) else ""
-        return _options("GET, HEAD, OPTIONS" + write_verbs)
+        if _resource(cid) is None:
+            return _collection_not_found(cid)
+        return _options("GET, HEAD, OPTIONS, POST")
 
     async def _post_items(request: Request, cid):
         # OGC Features Part 4 defines POST /items as *create* with a GeoJSON
@@ -511,8 +489,8 @@ def _build_starlette_app(api_: API) -> Starlette:  # noqa: C901, refactoring sta
         ct = request.headers.get("content-type", "")
         if not ct.lower().startswith("application/geo+json"):
             return _unsupported_media_type()
-        if not _editable(cid):
-            return _not_editable()
+        if _resource(cid) is None:
+            return _collection_not_found(cid)
         return await _write_feature(
             request,
             _resource(cid)["providers"][0],
@@ -545,13 +523,13 @@ def _build_starlette_app(api_: API) -> Starlette:  # noqa: C901, refactoring sta
         return _link_feature_schema(response, api_.config["server"]["url"], cid)
 
     async def _options_item(_request: Request, cid, _iid):
-        # Writable verbs (PUT/PATCH/DELETE) advertised only when editable.
-        write_verbs = ", PUT, PATCH, DELETE" if _editable(cid) else ""
-        return _options("GET, HEAD, OPTIONS" + write_verbs)
+        if _resource(cid) is None:
+            return _collection_not_found(cid)
+        return _options("GET, HEAD, OPTIONS, PUT, PATCH, DELETE")
 
     async def _put_item(request: Request, cid, iid):
-        if not _editable(cid):
-            return _not_editable()
+        if _resource(cid) is None:
+            return _collection_not_found(cid)
         return await _write_feature(
             request,
             _resource(cid)["providers"][0],
@@ -560,8 +538,8 @@ def _build_starlette_app(api_: API) -> Starlette:  # noqa: C901, refactoring sta
         )
 
     async def _delete_item(request: Request, cid, iid):
-        if not _editable(cid):
-            return _not_editable()
+        if _resource(cid) is None:
+            return _collection_not_found(cid)
         return await _execute(
             api_,
             itemtypes_api.manage_collection_item,
@@ -573,8 +551,8 @@ def _build_starlette_app(api_: API) -> Starlette:  # noqa: C901, refactoring sta
         )
 
     async def _patch_item(request: Request, cid, iid):
-        if not _editable(cid):
-            return _not_editable()
+        if _resource(cid) is None:
+            return _collection_not_found(cid)
         return await _write_feature(
             request,
             _resource(cid)["providers"][0],

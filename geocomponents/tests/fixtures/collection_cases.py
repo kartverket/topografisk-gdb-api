@@ -1,6 +1,6 @@
 """Description-driven cases for the contract suites.
 
-Shared inputs come from the simple and topology fixture datasets.
+Shared inputs come from the simple fixture dataset.
 """
 
 from __future__ import annotations
@@ -34,11 +34,4 @@ COLLECTION_CASES: list[CollectionCase] = [
     )
     for dataset in DATASETS
     for collection in dataset.collections
-]
-
-SIMPLE_CASES: list[CollectionCase] = [
-    case for case in COLLECTION_CASES if case.collection.supports_crud
-]
-TOPOLOGY_CASES: list[CollectionCase] = [
-    case for case in COLLECTION_CASES if not case.collection.supports_crud
 ]

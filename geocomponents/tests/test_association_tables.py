@@ -1,8 +1,8 @@
-"""DB contract tests for the association_role and association tables (slice 2a).
+"""DB contract tests for the association_role and association tables.
 
-These tests prove that the description generates exactly the schema it claims to
-(§4.1 of topology_plan.md) and that reapplying it without a role keeps the
-links written through the public surface.
+These tests prove that the description generates exactly the relationship schema
+it claims to, that links round-trip through the public ``ogc.feature_*`` surface,
+and that reapplying a description without a role keeps the links already written.
 """
 
 from __future__ import annotations
@@ -10,30 +10,21 @@ from __future__ import annotations
 import json
 import uuid
 from dataclasses import dataclass
-from pathlib import Path
 
 import psycopg
 import pytest
-import yaml
 from conftest import _schema_conn
+from fixtures.collection_cases import PLAIN, SIMPLE_DATASET, WITH_ID
+from fixtures.description_cache import resolved_dataset
+from fixtures.features import GEOM
 
 from geocomponents.descriptions.loader import resolve_dataset
 from geocomponents.descriptions.models import DatasetDef
 from geocomponents.schema import postgis
 from geocomponents.schema.build import build_schema_plan
 
-FIXTURE_PATH = Path(__file__).resolve().parent / "fixtures" / "topology_fixture.yaml"
-_BORDER_ID = str(uuid.UUID(int=0xB1A))
-_LINE_GEOM = {"type": "LineString", "coordinates": [[0, 0], [1, 0]]}
-_OUTER_RING_GEOM = {
-    "type": "LineString",
-    "coordinates": [[0, 0], [1, 0], [1, 1], [0, 1], [0, 0]],
-}
-_POLYGON_GEOM = {
-    "type": "MultiPolygon",
-    "coordinates": [[[[0, 0], [1, 0], [1, 1], [0, 1], [0, 0]]]],
-}
-_DERIVED_COLLECTIONS = {"surface", "surface2"}
+SOURCE = "with_links"
+_SCHEMA = psycopg.sql.Identifier(SIMPLE_DATASET)
 
 
 # --------------------------------------------------------------------------
@@ -41,40 +32,53 @@ _DERIVED_COLLECTIONS = {"surface", "surface2"}
 # --------------------------------------------------------------------------
 
 
-def _load_topology_plan():
-    raw = yaml.safe_load(FIXTURE_PATH.read_text(encoding="utf-8"))
-    for coll in raw["collections"]:
-        coll.pop("bounds", None)
-    return build_schema_plan(resolve_dataset(DatasetDef.model_validate(raw)))
-
-
 @pytest.fixture(scope="module")
-def topology_conn(db):
-    """Apply the topology fixture schema; yield an autocommit connection."""
-    with _schema_conn(db, _load_topology_plan(), with_functions=True) as conn:
+def links_conn(db):
+    """Apply a fresh simple fixture schema; yield an autocommit connection."""
+    plan = build_schema_plan(resolved_dataset(SIMPLE_DATASET))
+    with _schema_conn(db, plan, with_functions=True) as conn:
         yield conn
 
 
-def _txn(conn, *items):
-    doc = {"semantic": "atomic", "transaction": list(items)}
+def _create(conn, collection, properties, *, geometry_type="LineString"):
+    feature = {
+        "type": "Feature",
+        "geometry": GEOM[geometry_type],
+        "properties": properties,
+    }
     return conn.execute(
-        "select ogc.transaction('topology', %s::jsonb)",
-        (json.dumps(doc),),
+        "select ogc.feature_create(%s, %s, %s::jsonb)",
+        (SIMPLE_DATASET, collection, json.dumps(feature)),
     ).fetchone()[0]
 
 
-def _insert(collection, geom, props, *, keep_geometry=False):
-    geometry = geom if keep_geometry or collection not in _DERIVED_COLLECTIONS else None
-    feature = {"type": "Feature", "geometry": geometry, "properties": props}
-    return {
-        "action": "insert",
-        "collection": collection,
-        "feature": feature,
-    }
+def _create_with_id(conn):
+    return _create(conn, WITH_ID, {"identification": {}})
 
 
-def _delete(collection, fid):
-    return {"action": "delete", "collection": collection, "id": fid}
+def _create_source(conn, properties):
+    return _create(conn, SOURCE, properties, geometry_type="MultiPolygon")
+
+
+def _item(conn, collection, fid):
+    return conn.execute(
+        "select ogc.feature_item(%s, %s, %s)", (SIMPLE_DATASET, collection, fid)
+    ).fetchone()[0]
+
+
+def _delete(conn, collection, fid):
+    conn.execute(
+        "select ogc.feature_delete(%s, %s, %s)", (SIMPLE_DATASET, collection, fid)
+    )
+
+
+def _association_count(conn, source_id):
+    return conn.execute(
+        psycopg.sql.SQL(
+            "select count(*) from {}.association where source_id = %s"
+        ).format(_SCHEMA),
+        (source_id,),
+    ).fetchone()[0]
 
 
 def _reference(target_collection):
@@ -89,36 +93,123 @@ def _reference(target_collection):
     }
 
 
-def test_logical_schema_marks_derived_geometry_read_only_and_not_required(
-    topology_conn,
-):
-    schema = topology_conn.execute(
-        "select ogc.schema('topology', 'surface')"
+def test_logical_schema_lists_relationships_as_references(links_conn):
+    schema = links_conn.execute(
+        "select ogc.schema(%s, %s)", (SIMPLE_DATASET, SOURCE)
     ).fetchone()[0]
-    assert schema == {
-        "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "type": "object",
-        "properties": {
-            "id": {"type": "string", "format": "uuid", "x-ogc-role": "id"},
-            "area": {
-                "format": "geometry-multipolygon",
-                "x-ogc-role": "primary-geometry",
-                "readOnly": True,
-            },
-            "boundedByOuter": _reference("border1"),
-            "boundedByShared": _reference("border2"),
-            "boundedByConditional": _reference("border4"),
-            "describedByNote": _reference("NotatÅ"),
+    assert schema["properties"] == {
+        "id": {"type": "string", "format": "uuid", "x-ogc-role": "id"},
+        "area": {
+            "format": "geometry-multipolygon",
+            "x-ogc-role": "primary-geometry",
         },
+        "boundedBy": _reference(WITH_ID),
+        "describedBy": _reference(PLAIN),
     }
 
 
-@pytest.mark.parametrize("collection", ["missing", "schema_rule", "association"])
-def test_logical_schema_rejects_names_that_are_not_collections(
-    topology_conn, collection
-):
+@pytest.mark.parametrize(
+    "collection", ["missing", "schema_rule", "association", "association_role"]
+)
+def test_logical_schema_rejects_names_that_are_not_collections(links_conn, collection):
     with pytest.raises(psycopg.errors.UndefinedTable):
-        topology_conn.execute("select ogc.schema('topology', %s)", (collection,))
+        links_conn.execute("select ogc.schema(%s, %s)", (SIMPLE_DATASET, collection))
+
+
+def test_links_round_trip_through_crud(links_conn):
+    target_id = _create_with_id(links_conn)
+    plain_id = _create(links_conn, PLAIN, {})
+    bounded_by = [{"featuretype": WITH_ID, "testid": str(target_id)}]
+    described_by = [{"featuretype": PLAIN, "id": str(plain_id)}]
+    source_id = _create_source(
+        links_conn, {"boundedBy": bounded_by, "describedBy": described_by}
+    )
+    try:
+        created_properties = _item(links_conn, SOURCE, source_id)["properties"]
+
+        # PATCH rewrites only the named link property.
+        links_conn.execute(
+            "select ogc.feature_update(%s, %s, %s, %s::jsonb)",
+            (
+                SIMPLE_DATASET,
+                SOURCE,
+                source_id,
+                json.dumps({"properties": {"boundedBy": []}}),
+            ),
+        )
+        patched_properties = _item(links_conn, SOURCE, source_id)["properties"]
+
+        _delete(links_conn, SOURCE, source_id)
+        assert (
+            created_properties,
+            patched_properties,
+            _association_count(links_conn, source_id),
+        ) == (
+            {"boundedBy": bounded_by, "describedBy": described_by},
+            {"describedBy": described_by},
+            0,
+        )
+    finally:
+        _delete(links_conn, SOURCE, source_id)
+        _delete(links_conn, PLAIN, plain_id)
+        _delete(links_conn, WITH_ID, target_id)
+
+
+@pytest.mark.parametrize(
+    ("link", "error_fragment"),
+    [
+        ({"featuretype": PLAIN, "testid": str(uuid.uuid4())}, "featuretype"),
+        ({"featuretype": WITH_ID, "id": str(uuid.uuid4())}, "identifier key"),
+        ({"featuretype": WITH_ID, "testid": str(uuid.uuid4())}, "not found"),
+    ],
+    ids=["wrong-featuretype", "wrong-identifier-key", "unknown-target"],
+)
+def test_invalid_links_are_rejected(links_conn, link, error_fragment):
+    with pytest.raises(psycopg.errors.RaiseException, match=error_fragment):
+        _create_source(links_conn, {"boundedBy": [link]})
+
+
+def test_deleting_a_linked_target_is_rejected_until_the_source_is_updated(
+    links_conn,
+):
+    target_id = _create_with_id(links_conn)
+    source_id = _create_source(
+        links_conn,
+        {"boundedBy": [{"featuretype": WITH_ID, "testid": str(target_id)}]},
+    )
+    try:
+        with pytest.raises(
+            psycopg.errors.RaiseException,
+            match=rf"linked from {SOURCE}\.boundedBy \({source_id}\); "
+            "update the source first",
+        ):
+            _delete(links_conn, WITH_ID, target_id)
+        assert _item(links_conn, WITH_ID, target_id) is not None
+
+        links_conn.execute(
+            "select ogc.feature_update(%s, %s, %s, %s::jsonb)",
+            (
+                SIMPLE_DATASET,
+                SOURCE,
+                source_id,
+                json.dumps({"properties": {"boundedBy": []}}),
+            ),
+        )
+        _delete(links_conn, WITH_ID, target_id)
+        assert _item(links_conn, WITH_ID, target_id) is None
+    finally:
+        _delete(links_conn, SOURCE, source_id)
+        _delete(links_conn, WITH_ID, target_id)
+
+
+def test_duplicate_link_target_is_rejected(links_conn):
+    target_id = _create_with_id(links_conn)
+    link = {"featuretype": WITH_ID, "testid": str(target_id)}
+    try:
+        with pytest.raises(psycopg.errors.RaiseException, match="duplicate target"):
+            _create_source(links_conn, {"boundedBy": [link, link]})
+    finally:
+        _delete(links_conn, WITH_ID, target_id)
 
 
 # --------------------------------------------------------------------------
@@ -165,11 +256,8 @@ def _render_column_info(rows: list[ColumnInfo]) -> str:
 # --------------------------------------------------------------------------
 
 _EXPECTED_ROLE_ROWS: list[RoleRow] = [
-    RoleRow("surface", "boundedByOuter", "border1"),
-    RoleRow("surface", "boundedByConditional", "border4"),
-    RoleRow("surface", "boundedByShared", "border2"),
-    RoleRow("surface", "describedByNote", "NotatÅ"),
-    RoleRow("surface2", "boundedByOuter", "border1"),
+    RoleRow(SOURCE, "boundedBy", WITH_ID),
+    RoleRow(SOURCE, "describedBy", PLAIN),
 ]
 
 _EXPECTED_ROLE_COLUMNS: list[ColumnInfo] = [
@@ -191,26 +279,27 @@ _EXPECTED_ASSOC_COLUMNS: list[ColumnInfo] = [
 # --------------------------------------------------------------------------
 
 
-def test_catalogue_rows_expected(topology_conn):
-    rows = topology_conn.execute(
-        "select source_collection, property, target_collection "
-        "from topology.association_role "
-        "order by source_collection, property"
+def test_catalogue_rows_expected(links_conn):
+    rows = links_conn.execute(
+        psycopg.sql.SQL(
+            "select source_collection, property, target_collection "
+            "from {}.association_role order by source_collection, property"
+        ).format(_SCHEMA)
     ).fetchall()
     actual = [RoleRow(*r) for r in rows]
     assert _render_role_rows(actual) == _render_role_rows(_EXPECTED_ROLE_ROWS)
 
 
-def test_association_and_role_column_shapes(topology_conn):
+def test_association_and_role_column_shapes(links_conn):
     """Column names, types, and nullability sorted by name."""
 
     def _columns(table: str) -> list[ColumnInfo]:
-        rows = topology_conn.execute(
+        rows = links_conn.execute(
             "select column_name, data_type, is_nullable "
             "from information_schema.columns "
-            "where table_schema = 'topology' and table_name = %s "
+            "where table_schema = %s and table_name = %s "
             "order by column_name",
-            (table,),
+            (SIMPLE_DATASET, table),
         ).fetchall()
         return [ColumnInfo(*r) for r in rows]
 
@@ -222,19 +311,7 @@ def test_association_and_role_column_shapes(topology_conn):
     )
 
 
-def test_derived_surface_geometry_columns_are_nullable(topology_conn):
-    rows = topology_conn.execute(
-        "select table_name, is_nullable "
-        "from information_schema.columns "
-        "where table_schema = 'topology' and column_name = 'area' "
-        "and table_name in ('surface', 'surface2') "
-        "order by table_name"
-    ).fetchall()
-
-    assert rows == [("surface", "YES"), ("surface2", "YES")]
-
-
-def test_constraints_are_canonical(topology_conn):
+def test_constraints_are_canonical(links_conn):
     """Constraints via pg_get_constraintdef match the declared primary key and
     foreign key; Postgres regenerates this string so it is canonical.
     """
@@ -242,11 +319,11 @@ def test_constraints_are_canonical(topology_conn):
     def _constraints(table: str) -> list[str]:
         return sorted(
             row[0]
-            for row in topology_conn.execute(
+            for row in links_conn.execute(
                 "select pg_get_constraintdef(oid) "
                 "from pg_constraint "
                 "where conrelid = %s::regclass",
-                (f"topology.{table}",),
+                (f'"{SIMPLE_DATASET}".{table}',),
             ).fetchall()
         )
 
@@ -257,14 +334,19 @@ def test_constraints_are_canonical(topology_conn):
         [
             "PRIMARY KEY (source_collection, source_id, property, target_id)",
             "FOREIGN KEY (source_collection, property) "
-            "REFERENCES association_role(source_collection, property)",
+            f'REFERENCES "{SIMPLE_DATASET}".association_role(source_collection, property)',
         ]
     )
 
 
-def test_dataset_with_no_relationships_applies_cleanly(db, simple_dataset):
+def test_dataset_with_no_relationships_applies_cleanly(db, simple_description):
     """A dataset with no relationships gets no association tables"""
-    plan = build_schema_plan(simple_dataset)
+    simple_description["collections"] = [
+        c for c in simple_description["collections"] if c["name"] != SOURCE
+    ]
+    plan = build_schema_plan(
+        resolve_dataset(DatasetDef.model_validate(simple_description))
+    )
     assert plan.association_role_rows == ()
 
     with _schema_conn(db, plan, with_functions=False) as conn:
@@ -274,79 +356,33 @@ def test_dataset_with_no_relationships_applies_cleanly(db, simple_dataset):
         assert exists is None
 
 
-def test_apply_tables_refuses_removed_role_and_keeps_its_links(topology_conn, db):
-    source_id = None
-    target_id = None
-    target_report = _txn(
-        topology_conn,
-        _insert(
-            "border1",
-            _OUTER_RING_GEOM,
-            {"identifikasjon": {"lokalid": _BORDER_ID}},
-        ),
+def test_apply_tables_refuses_removed_role_and_keeps_its_links(
+    links_conn, db, simple_description
+):
+    target_id = _create_with_id(links_conn)
+    source_id = _create_source(
+        links_conn,
+        {"boundedBy": [{"featuretype": WITH_ID, "testid": str(target_id)}]},
     )
-    assert target_report["committed"] is True
-    target_id = target_report["items"][0]["id"]
-
-    source_report = _txn(
-        topology_conn,
-        _insert(
-            "surface",
-            _POLYGON_GEOM,
-            {"boundedByOuter": [{"featuretype": "border1", "lokalid": _BORDER_ID}]},
-        ),
-    )
-    assert source_report["committed"] is True
-    source_id = source_report["items"][0]["id"]
-
     try:
-        raw = yaml.safe_load(FIXTURE_PATH.read_text(encoding="utf-8"))
-        # Remove boundedByOuter from surface
-        surface = next(c for c in raw["collections"] if c["name"] == "surface")
-        surface["relationships"] = [
-            r for r in surface["relationships"] if r["property"] != "boundedByOuter"
+        source = next(
+            c for c in simple_description["collections"] if c["name"] == SOURCE
+        )
+        source["relationships"] = [
+            r for r in source["relationships"] if r["property"] != "boundedBy"
         ]
-        surface["geometries"][0].pop("derived")
         stripped_plan = build_schema_plan(
-            resolve_dataset(DatasetDef.model_validate(raw))
+            resolve_dataset(DatasetDef.model_validate(simple_description))
         )
 
-        apply_conn = psycopg.connect(db, autocommit=True)
-        try:
-            with pytest.raises(ValueError, match="reset or migrate"):
-                postgis.apply_tables(apply_conn, stripped_plan)
-        finally:
-            apply_conn.close()
+        with (
+            psycopg.connect(db, autocommit=True) as apply_conn,
+            pytest.raises(ValueError, match="reset or migrate"),
+        ):
+            postgis.apply_tables(apply_conn, stripped_plan)
 
-        # Original row must still be there — nothing was changed
-        count = topology_conn.execute(
-            "select count(*) from topology.association "
-            "where source_collection = 'surface' and property = 'boundedByOuter' "
-            "and source_id = %s::uuid",
-            (source_id,),
-        ).fetchone()[0]
-        assert count == 1
+        # The existing link must still be there; nothing was changed.
+        assert _association_count(links_conn, source_id) == 1
     finally:
-        if source_id is not None:
-            _txn(topology_conn, _delete("surface", source_id))
-        if target_id is not None:
-            _txn(topology_conn, _delete("border1", target_id))
-
-
-def test_association_has_no_target_collection_column(topology_conn):
-    """Potentially covered by catalogue expected"""
-    col_names = {
-        row[0]
-        for row in topology_conn.execute(
-            "select column_name from information_schema.columns "
-            "where table_schema = 'topology' and table_name = 'association'"
-        ).fetchall()
-    }
-    assert "target_collection" not in col_names
-
-    # No unique constraint (type 'u') on association_role — only the PK (type 'p')
-    unique_constraints = topology_conn.execute(
-        "select 1 from pg_constraint "
-        "where conrelid = 'topology.association_role'::regclass and contype = 'u'"
-    ).fetchall()
-    assert unique_constraints == []
+        _delete(links_conn, SOURCE, source_id)
+        _delete(links_conn, WITH_ID, target_id)

@@ -1,12 +1,11 @@
 from contextlib import nullcontext
-from copy import deepcopy
 from dataclasses import dataclass
 from pathlib import Path
 
 import pytest
-import yaml
 from fixtures.description_cache import resolved_dataset
 from fixtures.schema_examples import schema_example_description
+from fixtures.simple_description import expected_simple_description
 from pydantic import ValidationError
 
 from geocomponents.descriptions.loader import (
@@ -22,12 +21,8 @@ from geocomponents.descriptions.models import (
     ResolvedField,
     ResolvedGeometry,
 )
-from geocomponents.schema.build import build_schema_plan
 
 DESCRIPTIONS = Path(__file__).resolve().parents[2] / "models" / "example-descriptions"
-TOPOLOGY_FIXTURE = (
-    Path(__file__).resolve().parent / "fixtures" / "topology_fixture.yaml"
-)
 
 
 @dataclass(frozen=True)
@@ -50,108 +45,14 @@ COLLECTION_NAME_CASES = [
 
 
 @dataclass(frozen=True)
-class DerivedResolveCase:
-    id: str
-    raw: dict
-    collection_name: str
-    expected: (
-        tuple[str, str, tuple[tuple[tuple[str, str, str | None], ...], ...]] | None
-    )
-
-
-@dataclass(frozen=True)
-class DerivedRejectCase:
-    id: str
-    raw: dict
-    error_fragment: str
-
-
-@dataclass(frozen=True)
-class BoundsResolveCase:
-    id: str
-    raw: dict
-    collection_name: str
-    expected: int | None
-
-
-@dataclass(frozen=True)
-class BoundsRejectCase:
-    id: str
-    raw: dict
-    error_fragment: str
-    error_type: type[Exception]
-
-
-@dataclass(frozen=True)
 class ExtraKeyRejectCase:
     id: str
     raw: dict
     error_fragment: str
 
 
-def _topology_fixture_raw() -> dict:
-    return yaml.safe_load(TOPOLOGY_FIXTURE.read_text(encoding="utf-8"))
-
-
-def _role(name: str, *, when: str | None = None) -> dict:
-    role = {"name": name, "geometry": "line"}
-    if when is not None:
-        role["when"] = when
-    return role
-
-
-def _with_surface_derived(
-    one_of: list[list[object]],
-    *,
-    areas: str | None = "one",
-    holes: str | None = "allowed",
-) -> dict:
-    raw = deepcopy(_topology_fixture_raw())
-    surface = next(coll for coll in raw["collections"] if coll["name"] == "surface")
-    derived = {"rule": "footprint", "one_of": one_of}
-    if areas is not None:
-        derived["areas"] = areas
-    if holes is not None:
-        derived["holes"] = holes
-    surface["geometries"][0]["derived"] = derived
-    return raw
-
-
-def _with_border4_when_field(flag_type: str) -> dict:
-    raw = deepcopy(_topology_fixture_raw())
-    border4 = next(coll for coll in raw["collections"] if coll["name"] == "border4")
-    border4["fields"] = [{"name": "is_bounding", "type": flag_type}]
-    return raw
-
-
-def _with_target_geometry(
-    collection_name: str,
-    *,
-    geometry_type: str | None = None,
-) -> dict:
-    raw = deepcopy(_topology_fixture_raw())
-    target = next(
-        coll for coll in raw["collections"] if coll["name"] == collection_name
-    )
-    if geometry_type is not None:
-        target["geometries"][0]["type"] = geometry_type
-    return raw
-
-
-def _with_collection_bounds(collection_name: str, bounds) -> dict:
-    raw = deepcopy(_topology_fixture_raw())
-    target = next(
-        coll for coll in raw["collections"] if coll["name"] == collection_name
-    )
-    if bounds is None:
-        target.pop("bounds", None)
-    else:
-        target["bounds"] = bounds
-    return raw
-
-
 def _with_collection_extra_key(collection_name: str, key: str, value) -> dict:
-    raw = deepcopy(_topology_fixture_raw())
+    raw = expected_simple_description()
     target = next(
         coll for coll in raw["collections"] if coll["name"] == collection_name
     )
@@ -160,7 +61,7 @@ def _with_collection_extra_key(collection_name: str, key: str, value) -> dict:
 
 
 def _with_geometry_extra_key(collection_name: str, key: str, value) -> dict:
-    raw = deepcopy(_topology_fixture_raw())
+    raw = expected_simple_description()
     target = next(
         coll for coll in raw["collections"] if coll["name"] == collection_name
     )
@@ -171,7 +72,7 @@ def _with_geometry_extra_key(collection_name: str, key: str, value) -> dict:
 def _with_field_extra_key(
     collection_name: str, field_name: str, key: str, value
 ) -> dict:
-    raw = deepcopy(_topology_fixture_raw())
+    raw = expected_simple_description()
     target = next(
         coll for coll in raw["collections"] if coll["name"] == collection_name
     )
@@ -181,186 +82,9 @@ def _with_field_extra_key(
 
 
 def _with_dataset_extra_key(key: str, value) -> dict:
-    raw = deepcopy(_topology_fixture_raw())
+    raw = expected_simple_description()
     raw[key] = value
     return raw
-
-
-def _without_derived_shape(collection_name: str) -> dict:
-    raw = deepcopy(_topology_fixture_raw())
-    collection = next(
-        coll for coll in raw["collections"] if coll["name"] == collection_name
-    )
-    del collection["geometries"][0]["derived"]["areas"]
-    del collection["geometries"][0]["derived"]["holes"]
-    return raw
-
-
-DERIVED_RESOLVE_CASES = [
-    DerivedResolveCase(
-        "areas-one-and-holes-allowed-resolve",
-        _with_surface_derived(
-            [[_role("boundedByOuter"), _role("boundedByShared")]],
-            areas="one",
-            holes="allowed",
-        ),
-        "surface",
-        (
-            "one",
-            "allowed",
-            (
-                (
-                    ("boundedByOuter", "border1", None),
-                    ("boundedByShared", "border2", None),
-                ),
-            ),
-        ),
-    ),
-    DerivedResolveCase(
-        "areas-many-and-holes-forbidden-resolve",
-        _with_surface_derived(
-            [[_role("boundedByOuter"), _role("boundedByShared")]],
-            areas="many",
-            holes="forbidden",
-        ),
-        "surface",
-        (
-            "many",
-            "forbidden",
-            (
-                (
-                    ("boundedByOuter", "border1", None),
-                    ("boundedByShared", "border2", None),
-                ),
-            ),
-        ),
-    ),
-    DerivedResolveCase(
-        "fixture-surface-explicit-areas-and-holes-resolve",
-        _topology_fixture_raw(),
-        "surface",
-        (
-            "one",
-            "allowed",
-            (
-                (
-                    ("boundedByOuter", "border1", None),
-                    ("boundedByShared", "border2", None),
-                ),
-                (("boundedByConditional", "border4", "is_bounding"),),
-            ),
-        ),
-    ),
-    DerivedResolveCase(
-        "fixture-surface2-explicit-areas-and-holes-resolve",
-        _topology_fixture_raw(),
-        "surface2",
-        ("many", "forbidden", ((("boundedByOuter", "border1", None),),)),
-    ),
-]
-
-
-DERIVED_REJECT_CASES = [
-    DerivedRejectCase(
-        "omitted-areas-and-holes-on-required-surface-are-rejected",
-        _without_derived_shape("surface"),
-        "areas",
-    ),
-    DerivedRejectCase(
-        "omitted-areas-and-holes-on-optional-surface-are-rejected",
-        _without_derived_shape("surface2"),
-        "areas",
-    ),
-    DerivedRejectCase(
-        "undeclared-property-is-rejected",
-        _with_surface_derived([[_role("boundedByGhost"), _role("boundedByShared")]]),
-        "boundedByGhost",
-    ),
-    DerivedRejectCase(
-        "unknown-when-field-is-rejected",
-        _with_surface_derived(
-            [
-                [
-                    _role("boundedByConditional", when="missing_flag"),
-                    _role("boundedByShared"),
-                ]
-            ]
-        ),
-        "missing_flag",
-    ),
-    DerivedRejectCase(
-        "non-boolean-when-field-is-rejected",
-        _with_border4_when_field("string"),
-        "is_bounding",
-    ),
-    DerivedRejectCase(
-        "non-line-target-geometry-is-rejected",
-        _with_target_geometry("border1", geometry_type="Point"),
-        "Point",
-    ),
-]
-
-
-BOUNDS_RESOLVE_CASES = [
-    BoundsResolveCase(
-        "bounds-one-reaches-plan",
-        _topology_fixture_raw(),
-        "border1",
-        1,
-    ),
-    BoundsResolveCase(
-        "bounds-two-reaches-plan",
-        _topology_fixture_raw(),
-        "border2",
-        2,
-    ),
-    BoundsResolveCase(
-        "missing-bounds-records-no-rule",
-        _topology_fixture_raw(),
-        "NotatÅ",
-        None,
-    ),
-    BoundsResolveCase(
-        "targeted-only-by-non-boundary-is-accepted",
-        _with_collection_bounds("NotatÅ", 1),
-        "NotatÅ",
-        1,
-    ),
-]
-
-
-BOUNDS_REJECT_CASES = [
-    BoundsRejectCase(
-        "negative-bounds-is-rejected",
-        _with_collection_bounds("border1", -1),
-        "-1",
-        ValidationError,
-    ),
-    BoundsRejectCase(
-        "string-bounds-is-rejected",
-        _with_collection_bounds("border1", "two"),
-        "two",
-        ValidationError,
-    ),
-    BoundsRejectCase(
-        "zero-bounds-is-rejected",
-        _with_collection_bounds("border1", 0),
-        "0",
-        ValidationError,
-    ),
-    BoundsRejectCase(
-        "untargeted-collection-bounds-is-rejected",
-        _with_collection_bounds("surface", 1),
-        "surface",
-        DescriptionError,
-    ),
-    BoundsRejectCase(
-        "non-line-collection-bounds-is-rejected",
-        _with_target_geometry("border1", geometry_type="MultiPolygon"),
-        "MultiPolygon",
-        DescriptionError,
-    ),
-]
 
 
 EXTRA_KEY_REJECT_CASES = [
@@ -371,56 +95,20 @@ EXTRA_KEY_REJECT_CASES = [
     ),
     ExtraKeyRejectCase(
         "collection-extra-key-is-rejected",
-        _with_collection_extra_key("border1", "nonsense_key", "hi"),
+        _with_collection_extra_key("with_id", "nonsense_key", "hi"),
         "nonsense_key",
     ),
     ExtraKeyRejectCase(
         "geometry-extra-key-is-rejected",
-        _with_geometry_extra_key("border1", "bounds", 1),
-        "bounds",
+        _with_geometry_extra_key("with_id", "nonsense_key", 1),
+        "nonsense_key",
     ),
     ExtraKeyRejectCase(
         "field-extra-key-is-rejected",
-        _with_field_extra_key("border1", "label", "nonsense_key", True),
+        _with_field_extra_key("with_id", "label", "nonsense_key", True),
         "nonsense_key",
     ),
 ]
-
-
-def _derived_shape(
-    coll,
-) -> tuple[str, str, tuple[tuple[tuple[str, str, str | None], ...], ...]] | None:
-    derived = coll.geometry(coll.primary_geometry).derived
-    if derived is None:
-        return None
-    return (
-        derived.areas.value,
-        derived.holes.value,
-        tuple(
-            tuple((role.property, role.target, role.when_field) for role in alternative)
-            for alternative in derived.one_of
-        ),
-    )
-
-
-@pytest.mark.parametrize("case", BOUNDS_RESOLVE_CASES, ids=lambda case: case.id)
-def test_collection_bounds_resolve_and_reach_plan(case):
-    resolved = resolve_dataset(DatasetDef.model_validate(case.raw))
-    coll = next(c for c in resolved.collections if c.name == case.collection_name)
-    assert coll.bounds == case.expected
-
-    plan = build_schema_plan(resolved)
-    plan_coll = next(
-        c for c in plan.collections if c.collection_name == case.collection_name
-    )
-    assert plan_coll.bounds == case.expected
-
-
-@pytest.mark.parametrize("case", BOUNDS_REJECT_CASES, ids=lambda case: case.id)
-def test_collection_bounds_reject_invalid_shape_or_resolution(case):
-    with pytest.raises(case.error_type, match=case.error_fragment):
-        dataset = DatasetDef.model_validate(case.raw)
-        resolve_dataset(dataset)
 
 
 @pytest.mark.parametrize("case", EXTRA_KEY_REJECT_CASES, ids=lambda case: case.id)
@@ -441,11 +129,14 @@ def test_string_length_and_codelist_resolve_to_sql_types(simple_description):
 
 
 def test_relationship_resolves_to_target_collection():
-    surface2 = next(
-        c for c in resolved_dataset("topology").collections if c.name == "surface2"
+    with_links = next(
+        c
+        for c in resolved_dataset("EksempelDatasett").collections
+        if c.name == "with_links"
     )
-    assert [(r.property, r.target) for r in surface2.relationships] == [
-        ("boundedByOuter", "border1")
+    assert [(r.property, r.target) for r in with_links.relationships] == [
+        ("boundedBy", "with_id"),
+        ("describedBy", "NårwegiænØbject"),
     ]
 
 
@@ -457,36 +148,9 @@ def test_relationship_to_unknown_collection_raises(simple_description):
         resolve_dataset(DatasetDef.model_validate(simple_description))
 
 
-@pytest.mark.parametrize("geometry_type", ["LineString", "Point"])
-def test_footprint_derived_geometry_requires_multipolygon(geometry_type):
-    raw = _topology_fixture_raw()
-    raw["collections"][0]["geometries"][0]["type"] = geometry_type
-    with pytest.raises(ValidationError, match="MultiPolygon"):
-        DatasetDef.model_validate(raw)
-
-
-@pytest.mark.parametrize("case", DERIVED_RESOLVE_CASES, ids=lambda case: case.id)
-def test_collection_derived_resolves(case):
-    resolved = resolve_dataset(DatasetDef.model_validate(case.raw))
-    coll = next(c for c in resolved.collections if c.name == case.collection_name)
-    assert _derived_shape(coll) == case.expected
-
-
-@pytest.mark.parametrize("case", DERIVED_REJECT_CASES, ids=lambda case: case.id)
-def test_collection_derived_rejects_invalid_resolution(case):
-    expectation = (
-        pytest.raises(ValidationError, match=case.error_fragment)
-        if case.error_fragment in {"areas", "holes"}
-        else pytest.raises(DescriptionError, match=case.error_fragment)
-    )
-    with expectation:
-        dataset = DatasetDef.model_validate(case.raw)
-        resolve_dataset(dataset)
-
-
 @pytest.mark.parametrize("case", COLLECTION_NAME_CASES, ids=lambda case: case.id)
 def test_collection_name_reserves_generated_table_names(case, simple_description):
-    simple_description["collections"][1]["name"] = case.collection_name
+    simple_description["collections"][2]["name"] = case.collection_name
     dataset = DatasetDef.model_validate(simple_description)
     expectation = (
         pytest.raises(DescriptionError, match=case.error_fragment)
@@ -502,32 +166,10 @@ def test_example_descriptions_still_resolve():
     assert datasets
 
 
-def test_topology_fixture_resolves_with_bounds_and_strict_models():
-    dataset = DatasetDef.model_validate(_topology_fixture_raw())
-    resolved = resolve_dataset(dataset)
-    assert [coll.name for coll in resolved.collections] == [
-        "surface",
-        "surface2",
-        "border1",
-        "border2",
-        "NotatÅ",
-        "border4",
-    ]
-
-
-def test_feature_model_and_processes_resolve(simple_description):
+def test_processes_resolve(simple_description):
     simple_description["processes"] = ["hello"]
     simple = resolve_dataset(DatasetDef.model_validate(simple_description))
-    note = next(
-        c for c in resolved_dataset("topology").collections if c.name == "NotatÅ"
-    )
-    assert (
-        simple.processes,
-        simple.collections[0].feature_model,
-        simple.collections[0].supports_crud,
-        note.feature_model,
-        note.supports_crud,
-    ) == (("hello",), "simple", True, "topology", False)
+    assert simple.processes == ("hello",)
 
 
 def test_unknown_process_raises_clear_error():
@@ -865,12 +507,3 @@ def test_geometry_names_share_the_property_namespace(simple_description, name):
     simple_description["collections"][0]["primary_geometry"] = "line"
     with pytest.raises(ValidationError, match="conflict"):
         DatasetDef.model_validate(simple_description)
-
-
-def test_derived_role_must_name_an_existing_target_geometry():
-    raw = _topology_fixture_raw()
-    raw["collections"][0]["geometries"][0]["derived"]["one_of"] = [
-        [{"name": "boundedByOuter", "geometry": "ghost"}]
-    ]
-    with pytest.raises(DescriptionError, match="unknown geometry 'ghost'"):
-        resolve_dataset(DatasetDef.model_validate(raw))

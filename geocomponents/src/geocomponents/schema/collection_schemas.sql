@@ -80,14 +80,18 @@ create or replace function ogc.schema(dataset text, collection text)
 returns jsonb language plpgsql stable as $fn$
 declare
     feature_table regclass;
+    known boolean;
     schema jsonb;
     rule record;
     name text;
     parent text[];
     parent_schema jsonb;
 begin
-    -- Any table in the dataset schema resolves, so check the collection catalogue too.
-    if ogc._collection_feature_model(dataset, collection) is null then
+    -- Any table in the dataset schema resolves, so require the collection's rules too.
+    execute format(
+        'select exists (select 1 from %I.schema_rule where collection = $1)', dataset)
+        into known using collection;
+    if not known then
         raise exception 'unknown collection %.%', dataset, collection
             using errcode = 'undefined_table';
     end if;

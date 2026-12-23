@@ -361,9 +361,8 @@ def test_cli_does_not_write_invalid_description(
         yaml.safe_load(output_file.read_text(encoding="utf-8"))["name"] == "FKBTiltak"
     )
     output_file.unlink()
-    invalid = deepcopy(domain_tiltak)
-    invalid["collections"]["BygningTiltak"]["primary_geometry"] = "missing"
-    domain_file.write_text(yaml.safe_dump(invalid), encoding="utf-8")
+    domain_tiltak["collections"]["BygningTiltak"]["primary_geometry"] = "missing"
+    domain_file.write_text(yaml.safe_dump(domain_tiltak), encoding="utf-8")
     with pytest.raises(ValidationError, match="primary_geometry"):
         _cli_main()
     assert not output_file.exists()

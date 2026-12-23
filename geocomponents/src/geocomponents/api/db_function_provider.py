@@ -205,7 +205,7 @@ class DbFunctionProvider(BaseProvider):
         return True
 
     def delete(self, identifier) -> bool:
-        with self._connect() as conn, conn.cursor() as cur:
+        with _rethrow_pg_raise(), self._connect() as conn, conn.cursor() as cur:
             cur.execute(
                 "select ogc.feature_delete(%s, %s, %s)",
                 (self.dataset, self.collection, identifier),

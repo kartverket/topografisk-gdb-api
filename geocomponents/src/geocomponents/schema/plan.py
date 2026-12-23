@@ -12,11 +12,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from geocomponents.descriptions.models import BoundsValue, DerivedAreas, DerivedHoles
-
-# Operations split by capability: reads exist for every collection; the
-# generator emits write functions for every collection, while the public
-# dispatch layer decides which collections expose direct Part 4 CRUD.
+# Every collection gets the read operations and the Part 4 CRUD writes.
 READ_OPS = ("items", "item")
 WRITE_OPS = ("create", "replace", "update", "delete")
 OPERATIONS = READ_OPS + WRITE_OPS
@@ -62,44 +58,10 @@ class CollectionRolePlan:
     """Everything the write-function generator needs for one link property."""
 
     property: str  # verbatim UML role name, e.g. 'boundedByOuter'
-    target_collection: str  # bare collection name, e.g. 'border1'
-    target_table: str  # schema-qualified, e.g. 'topology.border1'
+    target_collection: str  # bare collection name, e.g. 'parcel'
+    target_table: str  # schema-qualified, e.g. 'cadastre.parcel'
     id_leaf: str  # expected identifier key in the wire element, e.g. 'lokalid' or 'id'
     id_lookup_cond: str  # SQL WHERE predicate matching the wire value to the row id
-
-
-@dataclass(frozen=True)
-class DerivedRolePlan:
-    """One derived-footprint role baked into generated SQL constants."""
-
-    property: str
-    target_collection: str
-    target_table: str
-    target_geometry: str
-    when_field: str | None = None
-
-
-@dataclass(frozen=True)
-class DerivedPlan:
-    """Everything the footprint-verdict generator needs for one collection."""
-
-    rule: str
-    geometry: str  # the column the derived geometry is stored in
-    required: bool
-    areas: DerivedAreas
-    holes: DerivedHoles
-    one_of: tuple[tuple[DerivedRolePlan, ...], ...]
-
-
-@dataclass(frozen=True)
-class FootprintOwnerRolePlan:
-    """One source-side role that counts as a footprint owner for bounds."""
-
-    source_collection: str
-    property: str
-    target_collection: str
-    target_table: str
-    when_field: str | None = None
 
 
 @dataclass(frozen=True)
@@ -150,8 +112,6 @@ class GeometryColumnPlan:
     srid: int
     has_z: bool = False
     nullable: bool = False
-    # Derived geometries are computed by the server, never read from a feature.
-    writable: bool = True
 
     @property
     def postgis_type(self) -> str:
@@ -212,13 +172,9 @@ class TablePlan:
 @dataclass(frozen=True)
 class CollectionPlan:
     collection_name: str
-    feature_model: str
     table: TablePlan
     functions: dict[str, str]  # operation -> internal function name (private)
-    bounds: BoundsValue | None = None
     roles: tuple[CollectionRolePlan, ...] = ()
-    derived: DerivedPlan | None = None
-    footprint_owner_roles: tuple[FootprintOwnerRolePlan, ...] = ()
 
     @property
     def id_field(self) -> str:

@@ -12,7 +12,6 @@ apply to any dataset. A couple of *fixed* golden assertions pin the examples.
 from __future__ import annotations
 
 import json
-from uuid import uuid4
 
 import psycopg
 import pytest
@@ -20,9 +19,7 @@ from conftest import _schema_conn
 from fixtures.collection_cases import (
     COLLECTION_CASES,
     PLAIN,
-    SIMPLE_CASES,
     SIMPLE_DATASET,
-    TOPOLOGY_CASES,
     WITH_ID,
     CollectionCase,
 )
@@ -92,34 +89,6 @@ def _delete(cur, ds, coll, fid):
     return cur.fetchone()[0]
 
 
-def _write_entrypoints(cur):
-    cur.execute(
-        """
-        select p.proname
-        from pg_proc p
-        join pg_namespace n on n.oid = p.pronamespace
-        where n.nspname = 'ogc'
-          and p.proname like 'feature_%'
-          and p.proname not in ('feature_item', 'feature_items')
-        order by p.proname
-        """
-    )
-    return [row[0].removeprefix("feature_") for row in cur.fetchall()]
-
-
-def _call_write_entrypoint(cur, op, ds, coll, feature):
-    fid = uuid4()
-    if op == "create":
-        return _create(cur, ds, coll, feature)
-    if op == "delete":
-        return _delete(cur, ds, coll, fid)
-    if op == "replace":
-        return _replace(cur, ds, coll, fid, feature)
-    if op == "update":
-        return _update(cur, ds, coll, fid, feature)
-    raise AssertionError(f"unhandled public write entrypoint: {op}")
-
-
 def _collection(datasets, dataset_name, collection_name):
     for dataset in datasets:
         if dataset.name != dataset_name:
@@ -156,8 +125,10 @@ def test_with_matched_toggles_numbermatched(case: CollectionCase, conn):
 
 # TODO: Use one explicit model for PATCH; picking fields by position hides
 # server-managed behavior.
-@pytest.mark.parametrize("case", SIMPLE_CASES, ids=[case.id for case in SIMPLE_CASES])
-def test_simple_collections_support_full_crud_roundtrip(case: CollectionCase, conn):
+@pytest.mark.parametrize(
+    "case", COLLECTION_CASES, ids=[case.id for case in COLLECTION_CASES]
+)
+def test_collections_support_full_crud_roundtrip(case: CollectionCase, conn):
     with conn.cursor() as cur:
         coll = case.collection
         writable = [
@@ -194,27 +165,6 @@ def test_simple_collections_support_full_crud_roundtrip(case: CollectionCase, co
         )
         assert cur.fetchone()[0] is True
         assert _item(cur, case.dataset, coll.name, fid) is None
-
-
-@pytest.mark.parametrize(
-    "case", TOPOLOGY_CASES, ids=[case.id for case in TOPOLOGY_CASES]
-)
-def test_topology_collections_reject_writes_at_the_db(case: CollectionCase, conn):
-    with conn.cursor() as cur:
-        write_ops = _write_entrypoints(cur)
-        coll = case.collection
-        for op in write_ops:
-            with pytest.raises(psycopg.errors.RaiseException) as excinfo:
-                _call_write_entrypoint(
-                    cur,
-                    op,
-                    case.dataset,
-                    coll.name,
-                    sample_feature(coll),
-                )
-            assert excinfo.value.sqlstate == "P0001"
-        # Reads still work.
-        assert _items(cur, case.dataset, coll.name)["type"] == "FeatureCollection"
 
 
 def test_create_without_geometry_is_rejected(datasets, conn):

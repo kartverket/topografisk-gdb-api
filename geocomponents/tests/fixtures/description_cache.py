@@ -9,7 +9,7 @@ from geocomponents.descriptions.loader import load_dataset, resolve_dataset
 from geocomponents.descriptions.models import ResolvedDataset
 
 FIXTURES_DIR = Path(__file__).resolve().parent
-FIXTURE_FILES = ("simple_features.yaml", "topology_fixture.yaml")
+FIXTURE_FILES = ("simple_features.yaml",)
 
 
 @cache

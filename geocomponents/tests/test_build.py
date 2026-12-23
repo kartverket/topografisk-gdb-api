@@ -1,5 +1,4 @@
 from dataclasses import replace
-from pathlib import Path
 
 import pytest
 from fixtures.collection_cases import PLAIN, SIMPLE_DATASET, WITH_ID
@@ -7,11 +6,9 @@ from fixtures.description_cache import resolved_dataset
 from fixtures.simple_description import expected_simple_description
 
 from geocomponents import cli
-from geocomponents.descriptions.loader import load_dataset, resolve_dataset
+from geocomponents.descriptions.loader import resolve_dataset
 from geocomponents.descriptions.models import (
     DatasetDef,
-    DerivedAreas,
-    DerivedHoles,
     ResolvedDataset,
     ResolvedField,
 )
@@ -20,15 +17,11 @@ from geocomponents.schema.build import build_schema_plan
 from geocomponents.schema.functions import function_statements
 from geocomponents.schema.plan import (
     OPERATIONS,
-    READ_OPS,
-    DerivedPlan,
-    DerivedRolePlan,
     GeometryColumnPlan,
 )
 from geocomponents.schema.sql_identifiers import identifier
 
 WGS84_SRID = 4326
-TOPOLOGY_FIXTURE = Path(__file__).parent / "fixtures" / "topology_fixture.yaml"
 
 
 def _make_dataset(
@@ -47,41 +40,6 @@ def _make_dataset(
         id_path=id_path,
     )
     return replace(simple, name="x", collections=(collection,))
-
-
-def _topology_plan():
-    return build_schema_plan(resolve_dataset(load_dataset(TOPOLOGY_FIXTURE)))
-
-
-def test_derived_plan_names_its_geometry_and_target_geometries():
-    surface2 = next(
-        c for c in _topology_plan().collections if c.collection_name == "surface2"
-    )
-    assert surface2.derived == DerivedPlan(
-        rule="footprint",
-        geometry="area",
-        required=False,
-        areas=DerivedAreas.MANY,
-        holes=DerivedHoles.FORBIDDEN,
-        one_of=(
-            (
-                DerivedRolePlan(
-                    property="boundedByOuter",
-                    target_collection="border1",
-                    target_table="topology.border1",
-                    target_geometry="line",
-                ),
-            ),
-        ),
-    )
-
-
-def test_derived_geometry_column_is_nullable_and_read_only_even_when_required():
-    surface = _topology_plan().collections[0]
-    assert surface.derived.required is True
-    assert surface.table.geometries == (
-        GeometryColumnPlan("area", "MultiPolygon", 4326, nullable=True, writable=False),
-    )
 
 
 def _simple_plan():
@@ -103,23 +61,9 @@ def test_dataset_maps_to_schema_and_collections_to_tables():
             (WITH_ID, f"{SIMPLE_DATASET}.{WITH_ID}"),
             (PLAIN, f"{SIMPLE_DATASET}.{PLAIN}"),
             ("multi_geometry", f"{SIMPLE_DATASET}.multi_geometry"),
+            ("with_links", f"{SIMPLE_DATASET}.with_links"),
         ],
     )
-
-
-def test_topology_collection_plans_write_operations_too():
-    note = next(
-        c for c in _topology_plan().collections if c.collection_name == "NotatÅ"
-    )
-    # Topology collections still need public dispatch gating.
-    # Internal functions exists for use in transactions
-    assert note.feature_model == "topology"
-    assert set(note.functions) == set(READ_OPS) | {
-        "create",
-        "replace",
-        "update",
-        "delete",
-    }
 
 
 def test_standard_columns_and_geometry_present():
@@ -138,14 +82,11 @@ def test_standard_columns_and_geometry_present():
 def test_relationships_become_association_role_rows():
     rows = [
         (r.source_collection, r.property, r.target_collection)
-        for r in _topology_plan().association_role_rows
+        for r in _simple_plan().association_role_rows
     ]
     assert rows == [
-        ("surface", "boundedByOuter", "border1"),
-        ("surface", "boundedByShared", "border2"),
-        ("surface", "describedByNote", "NotatÅ"),
-        ("surface", "boundedByConditional", "border4"),
-        ("surface2", "boundedByOuter", "border1"),
+        ("with_links", "boundedBy", WITH_ID),
+        ("with_links", "describedBy", PLAIN),
     ]
 
 
@@ -444,22 +385,21 @@ def test_extra_index_statement_uses_qualified_table_name():
     assert all('"x"."c"' in s for s in extra)
 
 
-def _long_derived_dataset():
-    dataset = resolve_dataset(load_dataset(TOPOLOGY_FIXTURE))
-    surface = dataset.collections[0]
-    long_surface = replace(surface, name="x" * 40)
-    assert len(long_surface.name.encode("utf-8")) == 40
-    return replace(dataset, collections=(long_surface, *dataset.collections[1:]))
+def _long_collection_dataset():
+    # "_<name>_replace" is 64 bytes, one over the limit.
+    dataset = _make_dataset()
+    long_collection = replace(dataset.collections[0], name="x" * 55)
+    return replace(dataset, collections=(long_collection,))
 
 
-def test_generated_topology_function_names_fit_postgresql_byte_limit():
-    plan = build_schema_plan(_long_derived_dataset())
+def test_generated_function_names_fit_postgresql_byte_limit():
+    plan = build_schema_plan(_long_collection_dataset())
     with pytest.raises(ValueError, match="63 bytes"):
         function_statements(plan)
 
 
 def test_apply_schema_checks_function_names_before_database_changes(monkeypatch):
-    monkeypatch.setattr(cli, "_load_datasets", lambda: [_long_derived_dataset()])
+    monkeypatch.setattr(cli, "_load_datasets", lambda: [_long_collection_dataset()])
     monkeypatch.setattr(
         cli.config,
         "database_dsn",
