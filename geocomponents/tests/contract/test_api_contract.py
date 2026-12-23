@@ -1,7 +1,7 @@
 """Language-agnostic API contract: the HTTP OGC API surface.
 
 Drives the mounted OGC API over HTTP (Starlette TestClient) and asserts the
-observable behaviour — endpoints, per-collection capability (CRUD vs 405), bbox,
+observable behavior — endpoints, per-collection CRUD, bbox,
 links, PATCH partial update, declared processes. No geocomponents internals are
 touched beyond building the app the way ``serve`` does, so any server exposing
 the same HTTP contract passes.
@@ -25,9 +25,8 @@ from fixtures.collection_cases import (
     COLLECTION_CASES,
     DATASETS,
     PLAIN,
-    SIMPLE_CASES,
     SIMPLE_DATASET,
-    TOPOLOGY_CASES,
+    WITH_ID,
     CollectionCase,
 )
 from fixtures.description_cache import resolved_dataset
@@ -122,88 +121,65 @@ def test_items_return_featurecollection_with_links(client, case: CollectionCase)
     assert isinstance(fc["links"], list) and fc["links"]  # pygeoapi envelope
 
 
-@pytest.mark.parametrize("case", SIMPLE_CASES, ids=[case.id for case in SIMPLE_CASES])
-def test_simple_collection_capability_matches_feature_model(
-    client, case: CollectionCase
-):
-    items = f"{_api(case.dataset)}/collections/{case.collection.name}/items"
-    opts = client.options(items).headers.get("Allow", "")
-    assert "POST" in opts
-
-
 @pytest.mark.parametrize(
-    "case", TOPOLOGY_CASES, ids=[case.id for case in TOPOLOGY_CASES]
+    "case", COLLECTION_CASES, ids=[case.id for case in COLLECTION_CASES]
 )
-def test_topology_collection_capability_matches_feature_model(
-    client, case: CollectionCase
-):
-    """Simple collections are writable; topology collections reject writes (405)."""
-    empty = json.dumps(
+def test_items_options_advertise_post(client, case: CollectionCase):
+    items = f"{_api(case.dataset)}/collections/{case.collection.name}/items"
+    assert "POST" in client.options(items).headers.get("Allow", "")
+
+
+def test_writes_and_options_on_unknown_collection_return_404(client):
+    feature = json.dumps(
         {"type": "Feature", "geometry": GEOM["LineString"], "properties": {}}
     )
-    items = f"{_api(case.dataset)}/collections/{case.collection.name}/items"
-    opts = client.options(items).headers.get("Allow", "")
-    assert "POST" not in opts
-    # Every write verb is rejected with 405.
-    assert (
-        client.post(
-            items,
-            content=empty,
-            headers={"content-type": "application/geo+json"},
-        ).status_code
-        == HTTPStatus.METHOD_NOT_ALLOWED
-    )
-    assert (
-        client.put(
-            f"{items}/x",
-            content=empty,
-            headers={"content-type": "application/geo+json"},
-        ).status_code
-        == HTTPStatus.METHOD_NOT_ALLOWED
-    )
-    assert (
-        client.patch(
-            f"{items}/x",
-            content=empty,
-            headers={"content-type": "application/geo+json"},
-        ).status_code
-        == HTTPStatus.METHOD_NOT_ALLOWED
-    )
-    assert client.delete(f"{items}/x").status_code == HTTPStatus.METHOD_NOT_ALLOWED
-    # ...but reads still work.
-    assert client.get(f"{items}?f=json").status_code == HTTPStatus.OK
+    items = f"{_api(SIMPLE_DATASET)}/collections/missing/items"
+    headers = {"content-type": "application/geo+json"}
+    responses = [
+        client.post(items, content=feature, headers=headers),
+        client.put(f"{items}/x", content=feature, headers=headers),
+        client.patch(f"{items}/x", content=feature, headers=headers),
+        client.delete(f"{items}/x"),
+        client.options(items),
+        client.options(f"{items}/x"),
+    ]
+    assert [r.status_code for r in responses] == [HTTPStatus.NOT_FOUND] * 6
 
 
-@pytest.mark.parametrize(
-    "case", TOPOLOGY_CASES, ids=[case.id for case in TOPOLOGY_CASES]
-)
-def test_405_on_non_editable_collection_advertises_all_allowed_methods(
-    client, case: CollectionCase
-):
-    """RFC 9110 §15.5.6: a 405 must list every method the resource
-    supports in Allow. Both /items and /items/{id} support GET, HEAD, OPTIONS
-    regardless of editability."""
-    empty = json.dumps(
-        {"type": "Feature", "geometry": GEOM["LineString"], "properties": {}}
-    )
-    items = f"{_api(case.dataset)}/collections/{case.collection.name}/items"
-    expected = {"GET", "HEAD", "OPTIONS"}
-    # /items rejects POST for non-editable
-    r = client.post(
-        items,
-        content=empty,
-        headers={"content-type": "application/geo+json"},
-    )
-    assert r.status_code == HTTPStatus.METHOD_NOT_ALLOWED
-    assert {v.strip() for v in r.headers.get("Allow", "").split(",")} == expected
-    # /items/{id} rejects PUT for non-editable
-    r = client.put(
-        f"{items}/x",
-        content=empty,
-        headers={"content-type": "application/geo+json"},
-    )
-    assert r.status_code == HTTPStatus.METHOD_NOT_ALLOWED
-    assert {v.strip() for v in r.headers.get("Allow", "").split(",")} == expected
+def test_deleting_a_linked_target_returns_422_naming_its_sources(client):
+    headers = {"content-type": "application/geo+json"}
+    target = client.post(
+        f"{_api(SIMPLE_DATASET)}/collections/{WITH_ID}/items",
+        content=json.dumps(
+            {
+                "type": "Feature",
+                "geometry": GEOM["LineString"],
+                "properties": {"identification": {}},
+            }
+        ),
+        headers=headers,
+    ).headers["Location"]
+    target_id = target.rstrip("/").split("/")[-1]
+    source = client.post(
+        f"{_api(SIMPLE_DATASET)}/collections/with_links/items",
+        content=json.dumps(
+            {
+                "type": "Feature",
+                "geometry": GEOM["MultiPolygon"],
+                "properties": {
+                    "boundedBy": [{"featuretype": WITH_ID, "testid": target_id}]
+                },
+            }
+        ),
+        headers=headers,
+    ).headers["Location"]
+    try:
+        r = client.delete(target)
+        assert r.status_code == HTTPStatus.UNPROCESSABLE_ENTITY
+        assert "update the source first" in r.json()["description"]
+    finally:
+        client.delete(source)
+        client.delete(target)
 
 
 @pytest.mark.parametrize(
@@ -316,7 +292,9 @@ def test_collections_link_to_logical_schema_without_unsupported_formats(
     assert "items" in rels
 
 
-@pytest.mark.parametrize("case", SIMPLE_CASES, ids=[case.id for case in SIMPLE_CASES])
+@pytest.mark.parametrize(
+    "case", COLLECTION_CASES, ids=[case.id for case in COLLECTION_CASES]
+)
 def test_feature_response_validates_against_its_geojson_schema(
     client, case: CollectionCase
 ):
@@ -481,13 +459,6 @@ def test_golden_bbox_filter(client):
         assert all(f["id"] != fid for f in outside["features"])
     finally:
         client.delete(f"{PLAIN_PATH}/items/{fid}")
-
-
-def test_golden_conformance_includes_part4_even_for_a_topology_dataset(client):
-    # Per OGC a dataset may declare Part 4 although its topology collections
-    # are non-editable (they return 405).
-    classes = client.get(f"{_api('topology')}/conformance?f=json").json()["conformsTo"]
-    assert any("ogcapi-features-4" in u for u in classes)
 
 
 def test_golden_process_execution_echoes(db):

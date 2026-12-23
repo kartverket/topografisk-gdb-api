@@ -15,7 +15,7 @@ flowchart LR
 
   subgraph db["PostGIS"]
     TABLES[("Dataset tables")]
-    FUNCS["ogc.feature_*<br/>ogc.transaction<br/>ogc.schema"]
+    FUNCS["ogc.feature_*<br/>ogc.schema"]
   end
 
   subgraph serve["serve"]

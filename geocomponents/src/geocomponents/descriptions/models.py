@@ -17,8 +17,7 @@ PostgreSQL type here, but the concept (a column with a type) is generic.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from enum import StrEnum
-from typing import Annotated, Literal
+from typing import Literal
 
 from pydantic import (
     BaseModel,
@@ -26,7 +25,6 @@ from pydantic import (
     Field,
     StrictBool,
     StrictInt,
-    StringConstraints,
     model_validator,
 )
 
@@ -60,14 +58,6 @@ GeometryType = Literal[
     "MultiPolygon",
     "GeometryCollection",
 ]
-
-# A collection's feature model decides which operations are generated/exposed:
-#  - "simple"   : independent features -> OGC Features + Part 4 CRUD.
-#  - "topology" : features share geometry -> reads only for now. Per-feature CRUD
-#                 is unsafe here and will arrive later via processes + the OGC
-#                 Features Part 11 (Transactions) draft.
-FeatureModel = Literal["simple", "topology"]
-BoundsValue = Literal[1, 2]
 
 
 # --------------------------------------------------------------------------
@@ -131,49 +121,6 @@ class FieldDef(BaseModel):
 FieldDef.model_rebuild()
 
 
-DerivedRule = Literal["footprint"]
-RelationshipPropertyName = Annotated[str, StringConstraints(min_length=1)]
-
-
-class DerivedAreas(StrEnum):
-    ONE = "one"
-    MANY = "many"
-
-
-class DerivedHoles(StrEnum):
-    ALLOWED = "allowed"
-    FORBIDDEN = "forbidden"
-
-
-class DerivedRoleDef(BaseModel):
-    """One relationship a derived geometry reads, and the target geometry it reads."""
-
-    model_config = ConfigDict(extra="forbid")
-
-    name: RelationshipPropertyName
-    geometry: LegalName
-    when: LegalName | None = None
-
-
-class DerivedDef(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
-    rule: DerivedRule
-    areas: DerivedAreas
-    holes: DerivedHoles
-    one_of: list[list[DerivedRoleDef]]
-
-    @model_validator(mode="after")
-    def _validate_one_of(self):
-        if not self.one_of:
-            raise ValueError("derived.one_of must contain at least one alternative")
-        if any(not alternative for alternative in self.one_of):
-            raise ValueError(
-                "derived.one_of alternatives must contain at least one role"
-            )
-        return self
-
-
 class GeometryDef(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -181,17 +128,6 @@ class GeometryDef(BaseModel):
     type: GeometryType
     has_z: bool = False
     required: bool = True
-    derived: DerivedDef | None = None
-
-    @model_validator(mode="after")
-    def _validate_derived_geometry_type(self):
-        if (
-            self.derived is not None
-            and self.derived.rule == "footprint"
-            and self.type != "MultiPolygon"
-        ):
-            raise ValueError("derived rule 'footprint' requires type 'MultiPolygon'")
-        return self
 
 
 class RelationshipDef(BaseModel):
@@ -223,8 +159,6 @@ class CollectionDef(BaseModel):
     name: LegalName
     title: str | None = None
     description: str | None = None
-    feature_model: FeatureModel = "simple"
-    bounds: BoundsValue | None = None
     geometries: list[GeometryDef] = Field(min_length=1)
     primary_geometry: str | None = None
     fields: list[FieldDef] = Field(default_factory=list)
@@ -379,28 +313,11 @@ class ResolvedRelationship:
 
 
 @dataclass(frozen=True)
-class ResolvedDerivedRole:
-    property: str
-    target: str
-    target_geometry: str
-    when_field: str | None = None
-
-
-@dataclass(frozen=True)
-class ResolvedDerivedDef:
-    rule: str
-    areas: DerivedAreas
-    holes: DerivedHoles
-    one_of: tuple[tuple[ResolvedDerivedRole, ...], ...]
-
-
-@dataclass(frozen=True)
 class ResolvedGeometry:
     name: str
     geometry_type: str
     has_z: bool = False
     required: bool = True
-    derived: ResolvedDerivedDef | None = None
 
 
 @dataclass(frozen=True)
@@ -408,12 +325,10 @@ class ResolvedCollection:
     name: str
     title: str
     description: str
-    feature_model: str
     geometries: tuple[ResolvedGeometry, ...]
     primary_geometry: str
     fields: tuple[ResolvedField, ...]
     relationships: tuple[ResolvedRelationship, ...]
-    bounds: BoundsValue | None = None
     # Field path that carries the feature id, e.g. ("identifikasjon", "lokalid").
     id_path: tuple[str, ...] | None = None
     # Server-managed dot-paths -> token values (mirrors CollectionDef.server_managed).
@@ -425,11 +340,6 @@ class ResolvedCollection:
 
     def geometry(self, name: str) -> ResolvedGeometry:
         return next(g for g in self.geometries if g.name == name)
-
-    @property
-    def supports_crud(self) -> bool:
-        """Simple features get per-feature Part 4 CRUD; topology does not (yet)."""
-        return self.feature_model == "simple"
 
 
 @dataclass(frozen=True)

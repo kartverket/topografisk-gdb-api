@@ -20,12 +20,9 @@ from geocomponents.descriptions.models import (
     CodeList,
     CollectionDef,
     DatasetDef,
-    DerivedDef,
     FieldDef,
     ResolvedCollection,
     ResolvedDataset,
-    ResolvedDerivedDef,
-    ResolvedDerivedRole,
     ResolvedField,
     ResolvedGeometry,
     ResolvedRelationship,
@@ -39,9 +36,8 @@ class DescriptionError(ValueError):
 
 
 _RESERVED_COLLECTION_NAMES = frozenset(
-    {"association", "association_role", "collection_capability", "schema_rule"}
+    {"association", "association_role", "schema_rule"}
 )
-_LINE_GEOMETRY_TYPES = frozenset({"LineString", "MultiLineString"})
 
 
 @dataclass(frozen=True)
@@ -206,108 +202,10 @@ def _resolve_relationships(
     return tuple(resolved_rels)
 
 
-def _resolve_derived(
-    derived: DerivedDef | None,
-    relationships: tuple[ResolvedRelationship, ...],
-    collections_by_name: dict[str, CollectionDef],
-    resolved_fields_by_collection: dict[str, tuple[ResolvedField, ...]],
-    *,
-    where: str,
-) -> ResolvedDerivedDef | None:
-    if derived is None:
-        return None
-
-    relationships_by_property = {rel.property: rel for rel in relationships}
-    resolved_alternatives: list[tuple[ResolvedDerivedRole, ...]] = []
-    for alternative in derived.one_of:
-        resolved_roles: list[ResolvedDerivedRole] = []
-        for role in alternative:
-            relationship = relationships_by_property.get(role.name)
-            if relationship is None:
-                raise DescriptionError(
-                    f"{where}: derived property '{role.name}' is not a declared "
-                    "relationship"
-                )
-
-            target_collection = collections_by_name[relationship.target]
-            target_geometry = target_collection.geometry_named(role.geometry)
-            if target_geometry is None:
-                raise DescriptionError(
-                    f"{where}: derived property '{role.name}' reads unknown "
-                    f"geometry '{role.geometry}' on target collection "
-                    f"'{relationship.target}'"
-                )
-            if target_geometry.type not in _LINE_GEOMETRY_TYPES:
-                raise DescriptionError(
-                    f"{where}: derived property '{role.name}' reads geometry "
-                    f"'{role.geometry}' of type '{target_geometry.type}' on "
-                    f"target collection '{relationship.target}' (expected "
-                    "LineString or MultiLineString)"
-                )
-            when_field = None
-            if role.when is not None:
-                target_fields = resolved_fields_by_collection[relationship.target]
-                target_field = next(
-                    (field for field in target_fields if field.name == role.when),
-                    None,
-                )
-                if target_field is None:
-                    raise DescriptionError(
-                        f"{where}: derived property '{role.name}' names unknown "
-                        f"when field '{role.when}' on target collection "
-                        f"'{relationship.target}'"
-                    )
-                if target_field.sql_type != "boolean":
-                    raise DescriptionError(
-                        f"{where}: derived property '{role.name}' names non-boolean "
-                        f"when field '{role.when}' on target collection "
-                        f"'{relationship.target}'"
-                    )
-                when_field = target_field.name
-
-            resolved_roles.append(
-                ResolvedDerivedRole(
-                    property=role.name,
-                    target=relationship.target,
-                    target_geometry=role.geometry,
-                    when_field=when_field,
-                )
-            )
-        resolved_alternatives.append(tuple(resolved_roles))
-
-    return ResolvedDerivedDef(
-        rule=derived.rule,
-        areas=derived.areas,
-        holes=derived.holes,
-        one_of=tuple(resolved_alternatives),
-    )
-
-
-def _validate_bounds(
-    coll: CollectionDef,
-    targeted_collections: set[str],
-    *,
-    where: str,
-) -> None:
-    if coll.bounds is None:
-        return
-    if coll.name not in targeted_collections:
-        raise DescriptionError(
-            f"{where}: bounds declared on untargeted collection '{coll.name}'"
-        )
-    primary_type = coll.geometry_named(coll.primary_geometry).type
-    if primary_type not in _LINE_GEOMETRY_TYPES:
-        raise DescriptionError(
-            f"{where}: bounds requires primary geometry type LineString or "
-            f"MultiLineString (got '{primary_type}')"
-        )
-
-
 def _prepare_collections(dataset: DatasetDef):
     codelists: dict[str, CodeList] = {c.name: c for c in dataset.codelists}
 
     prepared_collections: list[PreparedCollection] = []
-    resolved_fields_by_collection: dict[str, tuple[ResolvedField, ...]] = {}
     for coll in dataset.collections:
         where = f"dataset '{dataset.name}' / collection '{coll.name}'"
         _validate_collection_name(coll.name, where=where)
@@ -332,7 +230,6 @@ def _prepare_collections(dataset: DatasetDef):
                 kind="server_managed",
             )
 
-        resolved_fields_by_collection[coll.name] = resolved_tuple
         prepared_collections.append(
             PreparedCollection(
                 collection=coll,
@@ -341,17 +238,13 @@ def _prepare_collections(dataset: DatasetDef):
             )
         )
 
-    return prepared_collections, resolved_fields_by_collection
+    return prepared_collections
 
 
 def resolve_dataset(dataset: DatasetDef) -> ResolvedDataset:
     if dataset.name.casefold() in {"ogc", "topogdb"}:
         raise DescriptionError(f"dataset name {dataset.name!r} is reserved")
-    targeted_collections = {
-        rel.target for coll in dataset.collections for rel in coll.relationships
-    }
     collection_names = {c.name for c in dataset.collections}
-    collections_by_name = {c.name: c for c in dataset.collections}
 
     unknown_processes = set(dataset.processes) - known_process_ids()
     if unknown_processes:
@@ -360,15 +253,10 @@ def resolve_dataset(dataset: DatasetDef) -> ResolvedDataset:
             f"{sorted(unknown_processes)} (known: {sorted(known_process_ids())})"
         )
 
-    prepared_collections, resolved_fields_by_collection = _prepare_collections(dataset)
+    prepared_collections = _prepare_collections(dataset)
 
     resolved_collections: list[ResolvedCollection] = []
     for prepared in prepared_collections:
-        _validate_bounds(
-            prepared.collection,
-            targeted_collections,
-            where=prepared.where,
-        )
         resolved_rels = _resolve_relationships(
             prepared.collection,
             collection_names,
@@ -380,13 +268,6 @@ def resolve_dataset(dataset: DatasetDef) -> ResolvedDataset:
                 geometry_type=geometry.type,
                 has_z=geometry.has_z,
                 required=geometry.required,
-                derived=_resolve_derived(
-                    geometry.derived,
-                    resolved_rels,
-                    collections_by_name,
-                    resolved_fields_by_collection,
-                    where=f"{prepared.where} / geometry '{geometry.name}'",
-                ),
             )
             for geometry in prepared.collection.geometries
         )
@@ -396,8 +277,6 @@ def resolve_dataset(dataset: DatasetDef) -> ResolvedDataset:
                 title=prepared.collection.title
                 or prepared.collection.name.replace("_", " ").title(),
                 description=prepared.collection.description or "",
-                feature_model=prepared.collection.feature_model,
-                bounds=prepared.collection.bounds,
                 geometries=geometries,
                 primary_geometry=prepared.collection.primary_geometry,
                 fields=prepared.fields,

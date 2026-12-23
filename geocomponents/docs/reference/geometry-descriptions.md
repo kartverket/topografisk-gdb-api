@@ -9,8 +9,7 @@ All geometries in a dataset use the dataset's SRID.
 | `name` | string | [Name](./dataset-and-collection-names.md) | Required | Property name of the geometry. |
 | `type` | string | Geometry types listed below | Required | PostGIS geometry type; the declared type is enforced, so `MultiPolygon` does not accept `Polygon`. |
 | `has_z` | boolean | `true` or `false` | Optional; `false` | Stores coordinates with a Z dimension using the corresponding PostGIS `*Z` type. |
-| `required` | boolean | `true` or `false` | Optional; `true` | Requires the geometry on create and replace when it is not derived. |
-| `derived` | object | [Derived geometry rules](#derived-geometries) | Optional; no default | Constructs the geometry from related features. |
+| `required` | boolean | `true` or `false` | Optional; `true` | Requires the geometry on create and replace. |
 
 Allowed `type` values are `Point`, `MultiPoint`, `LineString`, `MultiLineString`, `Polygon`, `MultiPolygon`, and `GeometryCollection`.
 
@@ -49,64 +48,3 @@ collections:
         type: Point
         required: false
 ```
-
-## Derived geometries
-
-> **Work in progress:** Derived geometries are not ready for use.
-
-
-The optional `derived` object selects a rule for constructing a geometry from related features.
-A derived geometry is read-only: write requests must leave it out or send `null`.
-
-### Footprint
-
-`footprint` builds a `MultiPolygon` surface from linked boundary features.
-
-| Key | Type | Accepted values | Required / default | Meaning |
-| --- | --- | --- | --- | --- |
-| `rule` | string | `footprint` | Required | Derives a surface from linked linework. |
-| `areas` | string | `one` or `many` | Required | Whether multiple disjoint areas are accepted. |
-| `holes` | string | `allowed` or `forbidden` | Required | Whether holes in the derived surface are accepted. |
-| `one_of` | list of lists | Nonempty alternatives of boundary roles | Required | Alternative sets of boundary roles; at least one alternative is required. |
-
-Each role in `one_of` is an object:
-
-| Key | Type | Accepted values | Required / default | Meaning |
-| --- | --- | --- | --- | --- |
-| `name` | string | A [relationship](./relationship-descriptions.md) property of the collection | Required | Relationship whose targets are boundary features. |
-| `geometry` | string | A `LineString` or `MultiLineString` geometry name of the target collection | Required | Target geometry read as boundary linework. |
-| `when` | string | A boolean field of the target collection | Optional; no default | The role participates only when this field is true. |
-
-Relationships that no role names are plain references and do not affect any geometry.
-
-```yaml
-name: example
-srid: 4326
-collections:
-  - name: area
-    geometries:
-      - name: area
-        type: MultiPolygon
-        required: false
-        derived:
-          rule: footprint
-          areas: many
-          holes: forbidden
-          one_of:
-            - - {name: boundedByOuter, geometry: line}
-            - - {name: boundedByConditional, geometry: line, when: is_bounding}
-    relationships:
-      - property: boundedByOuter
-        target: border
-      - property: boundedByConditional
-        target: border
-  - name: border
-    geometries:
-      - name: line
-        type: LineString
-    fields:
-      - name: is_bounding
-        type: boolean
-```
-
-`feature_model: topology` and `derived` are separate settings: a topology collection may declare direct geometries, a derived geometry, or both.

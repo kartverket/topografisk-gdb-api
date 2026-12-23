@@ -51,3 +51,15 @@ collections:
       - name: position
         type: Point
         required: false
+
+  - name: with_links
+    title: With links
+    description: 'Simple feature linking to other collections'
+    geometries:
+      - name: area
+        type: MultiPolygon
+    relationships:
+      - property: boundedBy
+        target: with_id
+      - property: describedBy
+        target: NårwegiænØbject

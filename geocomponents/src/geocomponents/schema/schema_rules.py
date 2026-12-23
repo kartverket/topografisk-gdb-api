@@ -54,8 +54,8 @@ def _collection_rules(coll: CollectionPlan) -> Iterator[SchemaRule]:
             (geom.name,),
             f"geometry({geom.postgis_type}, {geom.srid})",
             nullable=geom.nullable,
-            writable=geom.writable,
-            required=not geom.nullable and geom.writable,
+            writable=True,
+            required=not geom.nullable,
             ogc_role="primary-geometry"
             if geom.name == table.primary_geometry
             else None,
@@ -159,7 +159,8 @@ def assert_unchanged(conn: psycopg.Connection, plan: SchemaPlan) -> None:
     rules they were applied with.
     """
     schema = plan.schema_name
-    if conn.execute("select to_regnamespace(%s)", (schema,)).fetchone()[0] is None:
+    namespace = identifier(schema)
+    if conn.execute("select to_regnamespace(%s)", (namespace,)).fetchone()[0] is None:
         return
     table = identifier(schema, "schema_rule")
     if conn.execute("select to_regclass(%s)", (table,)).fetchone()[0] is None:

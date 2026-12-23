@@ -1,7 +1,5 @@
 from dataclasses import replace
-from pathlib import Path
 
-import yaml
 from fixtures.description_cache import resolved_dataset
 
 from geocomponents.descriptions.loader import resolve_dataset
@@ -19,37 +17,24 @@ from geocomponents.schema.functions import (
 )
 from geocomponents.schema.plan import (
     OPERATIONS,
-    READ_OPS,
-    WRITE_OPS,
     CollectionPlan,
     ColumnPlan,
     GeometryColumnPlan,
     SchemaPlan,
     TablePlan,
-    dispatch_function,
     internal_function,
 )
 from geocomponents.schema.sql_identifiers import identifier, qualified
 
-TOPOLOGY_FIXTURE = (
-    Path(__file__).resolve().parent / "fixtures" / "topology_fixture.yaml"
-)
 
-
-def _plan(name="topology"):
-    return build_schema_plan(resolved_dataset(name))
-
-
-def _topology_fixture_plan() -> SchemaPlan:
-    raw = yaml.safe_load(TOPOLOGY_FIXTURE.read_text(encoding="utf-8"))
-    return build_schema_plan(resolve_dataset(DatasetDef.model_validate(raw)))
+def _plan():
+    return build_schema_plan(resolved_dataset("EksempelDatasett"))
 
 
 def test_dispatch_exposes_all_feature_entrypoints_taking_dataset_and_collection():
     sql = "\n".join(dispatch_statements())
     for op in OPERATIONS:
         assert f"function ogc.feature_{op}(" in sql
-    assert "function ogc.transaction(" in sql
     # The fixed entrypoints route by OGC identifiers, not physical names.
     assert "dataset text, collection text" in sql
 
@@ -62,27 +47,9 @@ def test_dispatch_layer_is_dataset_agnostic_no_table_names_leak():
         "EksempelDatasett",
         "with_id",
         "NårwegiænØbject",
-        "border1",
-        "NotatÅ",
+        "with_links",
     ):
         assert leaked not in sql
-
-
-def test_direct_write_dispatchers_call_the_guard_helper():
-    statements = dispatch_statements()
-    for op in WRITE_OPS:
-        stmt = next(
-            (
-                stmt
-                for stmt in statements
-                if stmt.startswith(
-                    f"create or replace function {dispatch_function(op)}("
-                )
-            ),
-            None,
-        )
-        assert stmt is not None, f"missing dispatcher for {dispatch_function(op)}"
-        assert "perform ogc._assert_direct_write_allowed(dataset, collection);" in stmt
 
 
 def test_internal_functions_match_each_collections_declared_operations():
@@ -91,18 +58,6 @@ def test_internal_functions_match_each_collections_declared_operations():
     for coll in plan.collections:
         for op in coll.functions:
             assert f"function {qualified(coll.functions[op])}(" in stmts
-
-
-def test_topology_collection_has_internal_write_functions_for_transaction_path():
-    plan = _plan()
-    note = next(c for c in plan.collections if c.collection_name == "NotatÅ")
-    assert note.feature_model == "topology"
-    assert set(note.functions) == set(READ_OPS) | {
-        "create",
-        "replace",
-        "update",
-        "delete",
-    }
 
 
 def test_has_z_geometries_force_3d_on_ingest(simple_description):
@@ -122,30 +77,7 @@ def test_has_z_geometries_force_3d_on_ingest(simple_description):
         "then topogdb.geometry_from_geojson(feature->'geometry', "
         "coalesce(crs, 25832), 25832) else null end)"
     )
-    assert [forced in sql for sql in by_collection] == [False, True, False]
-
-
-def test_derived_footprint_is_built_only_in_measure_function():
-    plan = _topology_fixture_plan()
-    surface_measure = next(
-        stmt
-        for stmt in function_statements(plan)
-        if 'function "topology"."_surface_footprint_measure"(' in stmt
-    )
-    surface_verdict = next(
-        stmt
-        for stmt in function_statements(plan)
-        if 'function "topology"."_surface_footprint_geometry_verdict"(' in stmt
-    )
-    apply_dirty = next(
-        stmt
-        for stmt in function_statements(plan)
-        if 'function "topology"._apply_dirty_footprints(' in stmt
-    )
-
-    assert surface_measure.count("topogdb.build_footprint(") == 1
-    assert "topogdb.build_footprint(" not in surface_verdict
-    assert "topogdb.build_footprint(" not in apply_dirty
+    assert [forced in sql for sql in by_collection] == [False, True, False, False]
 
 
 # --------------------------------------------------------------------------
@@ -180,7 +112,6 @@ def _plan_with_field_named(field_name: str) -> SchemaPlan:
     )
     coll = CollectionPlan(
         collection_name="c",
-        feature_model="simple",
         table=table,
         functions={op: internal_function("s", "c", op) for op in OPERATIONS},
     )
@@ -354,7 +285,6 @@ def _plan_with_codelist_col(codes: tuple[str, ...]) -> SchemaPlan:
     table = _table_with_cols(ColumnPlan("medium", "text", codelist_values=codes))
     coll = CollectionPlan(
         collection_name="t",
-        feature_model="simple",
         table=table,
         functions={op: internal_function("s", "t", op) for op in OPERATIONS},
     )
@@ -369,7 +299,6 @@ def _plan_with_server_write_col() -> SchemaPlan:
     )
     coll = CollectionPlan(
         collection_name="t",
-        feature_model="simple",
         table=table,
         functions={op: internal_function("s", "t", op) for op in OPERATIONS},
     )
@@ -422,25 +351,3 @@ def test_server_write_col_always_updated_in_patch_not_behind_case_when():
     # server_write_expr column must appear in SET without a CASE WHEN guard.
     assert '"oppdateringsdato" = now()' in update
     assert "case when" not in update.split('"oppdateringsdato"')[1].split("\n")[0]
-
-
-def test_footprint_members_read_the_geometry_each_role_names():
-    raw = yaml.safe_load(TOPOLOGY_FIXTURE.read_text(encoding="utf-8"))
-    border1 = next(c for c in raw["collections"] if c["name"] == "border1")
-    border1["geometries"][0]["name"] = "grense"
-    for collection in raw["collections"][:2]:
-        for alternative in collection["geometries"][0]["derived"]["one_of"]:
-            for role in alternative:
-                if role["name"] == "boundedByOuter":
-                    role["geometry"] = "grense"
-    plan = build_schema_plan(resolve_dataset(DatasetDef.model_validate(raw)))
-    members = next(
-        stmt
-        for stmt in function_statements(plan)
-        if 'function "topology"."_surface_footprint_members"(' in stmt
-    )
-    assert [line.strip() for line in members.splitlines() if "as geom" in line] == [
-        't."grense" as geom',
-        't."line" as geom',
-        't."line" as geom',
-    ]

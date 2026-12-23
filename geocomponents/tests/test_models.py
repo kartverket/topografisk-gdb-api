@@ -2,26 +2,13 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
-from pathlib import Path
-
 import pytest
-import yaml
 from pydantic import ValidationError
 
 from geocomponents.descriptions.models import (
     CollectionDef,
     DatasetDef,
-    DerivedAreas,
-    DerivedDef,
-    DerivedHoles,
-    DerivedRoleDef,
     FieldDef,
-    GeometryDef,
-)
-
-TOPOLOGY_FIXTURE = (
-    Path(__file__).resolve().parent / "fixtures" / "topology_fixture.yaml"
 )
 
 # ---------------------------------------------------------------------------
@@ -87,79 +74,6 @@ def test_object_field_with_nested_object_parses():
 def test_indexable_on_scalar_field_is_valid():
     fld = FieldDef.model_validate({"name": "f", "type": "string", "indexable": True})
     assert fld.indexable is True
-
-
-def _surface_geometry() -> dict:
-    """The topology fixture's derived surface geometry."""
-    raw = yaml.safe_load(TOPOLOGY_FIXTURE.read_text(encoding="utf-8"))
-    return raw["collections"][0]["geometries"][0]
-
-
-@dataclass(frozen=True)
-class DerivedGeometryRejectCase:
-    id: str
-    set_keys: dict
-    drop_keys: tuple[str, ...]
-    error_fragment: str
-
-
-DERIVED_GEOMETRY_REJECT_CASES = [
-    DerivedGeometryRejectCase(
-        "unknown-derived-key-is-rejected", {"nonesuch": "x"}, (), "nonesuch"
-    ),
-    DerivedGeometryRejectCase("one-of-must-not-be-empty", {"one_of": []}, (), "one_of"),
-    DerivedGeometryRejectCase(
-        "alternatives-must-not-be-empty", {"one_of": [[]]}, (), "one_of"
-    ),
-    DerivedGeometryRejectCase("areas-must-be-one-or-many", {"areas": "two"}, (), "two"),
-    DerivedGeometryRejectCase(
-        "holes-must-be-allowed-or-forbidden", {"holes": "maybe"}, (), "maybe"
-    ),
-    DerivedGeometryRejectCase("rule-is-required", {}, ("rule",), "rule"),
-    DerivedGeometryRejectCase("areas-is-required", {}, ("areas",), "areas"),
-    DerivedGeometryRejectCase("holes-is-required", {}, ("holes",), "holes"),
-    DerivedGeometryRejectCase(
-        "role-must-name-its-geometry",
-        {"one_of": [[{"name": "boundedByOuter"}]]},
-        (),
-        "geometry",
-    ),
-    DerivedGeometryRejectCase(
-        "bare-role-name-is-rejected", {"one_of": [["boundedByOuter"]]}, (), "one_of"
-    ),
-]
-
-
-def test_geometry_derived_parses_roles_with_their_target_geometry():
-    geometry = GeometryDef.model_validate(_surface_geometry())
-    assert geometry.derived == DerivedDef(
-        rule="footprint",
-        areas=DerivedAreas.ONE,
-        holes=DerivedHoles.ALLOWED,
-        one_of=[
-            [
-                DerivedRoleDef(name="boundedByOuter", geometry="line"),
-                DerivedRoleDef(name="boundedByShared", geometry="line"),
-            ],
-            [
-                DerivedRoleDef(
-                    name="boundedByConditional", geometry="line", when="is_bounding"
-                )
-            ],
-        ],
-    )
-
-
-@pytest.mark.parametrize(
-    "case", DERIVED_GEOMETRY_REJECT_CASES, ids=lambda case: case.id
-)
-def test_geometry_derived_rejects_invalid_shape(case):
-    geometry = _surface_geometry()
-    geometry["derived"].update(case.set_keys)
-    for key in case.drop_keys:
-        del geometry["derived"][key]
-    with pytest.raises(ValidationError, match=case.error_fragment):
-        GeometryDef.model_validate(geometry)
 
 
 # ---------------------------------------------------------------------------

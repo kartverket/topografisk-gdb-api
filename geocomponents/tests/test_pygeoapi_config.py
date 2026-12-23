@@ -44,7 +44,13 @@ def _config():
 
 def test_resources_are_collections_plus_declared_processes():
     cfg = _config()
-    assert set(cfg["resources"]) == {WITH_ID, PLAIN, "multi_geometry", "hello"}
+    assert set(cfg["resources"]) == {
+        WITH_ID,
+        PLAIN,
+        "multi_geometry",
+        "with_links",
+        "hello",
+    }
     assert cfg["resources"]["hello"]["type"] == "process"
 
 
@@ -64,14 +70,6 @@ def test_provider_carries_ogc_identifiers_not_physical_names():
     blob = repr(provider)
     assert f"_{PLAIN}_items" not in blob
     assert f"{SIMPLE_DATASET}.{PLAIN}" not in blob
-
-
-def test_editable_reflects_feature_model():
-    simple = _config()["resources"][PLAIN]["providers"][0]
-    topology = _build_config(resolved_dataset("topology"), PUBLIC_URL)["resources"][
-        "NotatÅ"
-    ]["providers"][0]
-    assert (simple["editable"], topology["editable"]) == (True, False)
 
 
 def test_server_url_is_the_mount_url_for_correct_links():

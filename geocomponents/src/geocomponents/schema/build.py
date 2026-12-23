@@ -16,7 +16,6 @@ from geocomponents.descriptions.models import (
     ResolvedCollection,
     ResolvedDataset,
     ResolvedField,
-    ResolvedGeometry,
     ResolvedRelationship,
 )
 from geocomponents.schema.plan import (
@@ -26,9 +25,6 @@ from geocomponents.schema.plan import (
     CollectionPlan,
     CollectionRolePlan,
     ColumnPlan,
-    DerivedPlan,
-    DerivedRolePlan,
-    FootprintOwnerRolePlan,
     ForeignKeyPlan,
     GeometryColumnPlan,
     IndexPlan,
@@ -152,8 +148,7 @@ def _build_table(schema: str, coll: ResolvedCollection, srid: int) -> TablePlan:
             geometry_type=geom.geometry_type,
             srid=srid,
             has_z=geom.has_z,
-            nullable=(geom.derived is not None) or (not geom.required),
-            writable=geom.derived is None,
+            nullable=not geom.required,
         )
         for geom in coll.geometries
     )
@@ -185,61 +180,6 @@ def _build_role(
     )
 
 
-def _derived_geometry(coll: ResolvedCollection) -> ResolvedGeometry | None:
-    return next((g for g in coll.geometries if g.derived is not None), None)
-
-
-def _build_derived(coll: ResolvedCollection, schema: str) -> DerivedPlan | None:
-    geometry = _derived_geometry(coll)
-    if geometry is None:
-        return None
-    derived = geometry.derived
-    one_of = tuple(
-        tuple(
-            DerivedRolePlan(
-                property=role.property,
-                target_collection=role.target,
-                target_table=f"{schema}.{role.target}",
-                target_geometry=role.target_geometry,
-                when_field=role.when_field,
-            )
-            for role in alternative
-        )
-        for alternative in derived.one_of
-    )
-    return DerivedPlan(
-        rule=derived.rule,
-        geometry=geometry.name,
-        required=geometry.required,
-        areas=derived.areas,
-        holes=derived.holes,
-        one_of=one_of,
-    )
-
-
-def _build_footprint_owner_roles(
-    coll: ResolvedCollection, schema: str
-) -> tuple[FootprintOwnerRolePlan, ...]:
-    geometry = _derived_geometry(coll)
-    if geometry is None or geometry.derived.rule != "footprint":
-        return ()
-
-    roles_by_property: dict[str, FootprintOwnerRolePlan] = {}
-    for alternative in geometry.derived.one_of:
-        for role in alternative:
-            roles_by_property.setdefault(
-                role.property,
-                FootprintOwnerRolePlan(
-                    source_collection=coll.name,
-                    property=role.property,
-                    target_collection=role.target,
-                    target_table=f"{schema}.{role.target}",
-                    when_field=role.when_field,
-                ),
-            )
-    return tuple(roles_by_property.values())
-
-
 def build_schema_plan(dataset: ResolvedDataset) -> SchemaPlan:
     """Turn a resolved dataset into a ``SchemaPlan`` -- the tables, columns,
     geometries, foreign keys, and function names it needs.
@@ -259,13 +199,9 @@ def build_schema_plan(dataset: ResolvedDataset) -> SchemaPlan:
         collections.append(
             CollectionPlan(
                 collection_name=coll.name,
-                feature_model=coll.feature_model,
                 table=table,
                 functions=functions,
-                bounds=coll.bounds,
                 roles=roles,
-                derived=_build_derived(coll, schema),
-                footprint_owner_roles=_build_footprint_owner_roles(coll, schema),
             )
         )
     role_rows = [

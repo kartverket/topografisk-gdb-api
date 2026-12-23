@@ -51,5 +51,15 @@ def expected_simple_description() -> dict:
                     {"name": "position", "type": "Point", "required": False},
                 ],
             },
+            {
+                "name": "with_links",
+                "title": "With links",
+                "description": "Simple feature linking to other collections",
+                "geometries": [{"name": "area", "type": "MultiPolygon"}],
+                "relationships": [
+                    {"property": "boundedBy", "target": "with_id"},
+                    {"property": "describedBy", "target": "NårwegiænØbject"},
+                ],
+            },
         ],
     }

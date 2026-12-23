@@ -20,7 +20,7 @@ The schema is based on the OGC Features Schemas Standard draft and gives a JSON 
 | `x-ogc-role: id` | The field at the collection's [`id` path](./collection-descriptions.md) when it declares one, otherwise `id`. |
 | `x-ogc-role: primary-geometry` | The primary geometry; other geometries have no role. |
 | `x-ogc-role: reference`, `x-ogc-collectionId` | Items of a relationship property, an array of UUIDs. |
-| `readOnly: true` | Properties that write functions do not accept: server-managed fields and derived geometry. |
+| `readOnly: true` | Properties that write functions do not accept: server-managed fields. |
 | `required` | Properties clients must send: not nullable and not filled by the server. Nested objects list their own `required`. |
 | `additionalProperties: false` | Declared nested objects. |
 
@@ -50,16 +50,10 @@ GeoJSON features carry the primary geometry in `geometry` and other geometries i
 Geometries are stored in the storage CRS.
 Coordinates that cannot be transformed from `content_crs` raise `P0001`.
 
-`feature_create`, `feature_replace`, `feature_update`, and `feature_delete` are single-feature operations for collections with `feature_model: simple` (the default).
+`feature_create`, `feature_replace`, `feature_update`, and `feature_delete` are single-feature operations.
 OGC API Features Part 4 permits a server to either use or ignore an ID supplied in a POST create body.
 `feature_create` either uses a supplied id or generates a UUID if none is supplied.
 A user can supply id via GeoJSON `id` or at the collection's `id` path; if both are supplied, they must match.
 On replace and update, a value at the id path is optional but must equal fid; the feature ID cannot change.
 For HTTP PUT, the resource ID comes from the URL, `feature_replace` receives that ID separately as `fid`.
-
-Direct writes to `feature_model: topology` collections are rejected.
-
-## Transactions
-
-`ogc.transaction(dataset text, document jsonb)` applies changes across multiple features, necessary for topology updates.
-See [transactions](./transactions.md) for the current atomic document and report format.
+`feature_delete` raises `P0001` while other features link to the feature; see [relationship descriptions](./relationship-descriptions.md).

@@ -111,40 +111,12 @@ def _geometry_index_ddl(plan: CollectionPlan) -> list[str]:
     ]
 
 
-def _collection_capability_table_ddl(plan: SchemaPlan) -> str:
-    return (
-        f"create table if not exists {identifier(plan.schema_name, 'collection_capability')} ("
-        "collection text primary key, feature_model text not null)"
-    )
-
-
-def _collection_capability_seed_ddl(plan: SchemaPlan) -> str:
-    values = ", ".join(
-        f"('{_quote_literal(coll.collection_name)}', '{_quote_literal(coll.feature_model)}')"
-        for coll in plan.collections
-    )
-    return (
-        f"insert into {identifier(plan.schema_name, 'collection_capability')} "
-        "(collection, feature_model) values "
-        f"{values} on conflict (collection) do update set "
-        "feature_model = excluded.feature_model"
-    )
-
-
 def _schema_comment_ddl(plan: SchemaPlan) -> str:
     comment = _quote_literal(
-        "Generated from a dataset description. Call through ogc.feature_* / ogc.transaction. "
+        "Generated from a dataset description. Call through ogc.feature_*. "
         "The _<collection>_<op> functions are internal and their names may change."
     )
     return f"comment on schema {identifier(plan.schema_name)} is '{comment}'"
-
-
-def _collection_capability_comment_ddl(plan: SchemaPlan) -> str:
-    comment = _quote_literal(
-        "Per-collection feature_model catalogue for this dataset. "
-        "The ogc dispatch layer reads it to refuse direct writes to topology collections."
-    )
-    return f"comment on table {identifier(plan.schema_name, 'collection_capability')} is '{comment}'"
 
 
 def _association_role_table_ddl(plan: SchemaPlan) -> str:
@@ -209,8 +181,6 @@ def table_statements(plan: SchemaPlan) -> list[str]:
         "create extension if not exists pgcrypto",
         f"create schema if not exists {identifier(plan.schema_name)}",
         _schema_comment_ddl(plan),
-        _collection_capability_table_ddl(plan),
-        _collection_capability_comment_ddl(plan),
         schema_rules.table_ddl(plan),
     ]
     if plan.association_role_rows:
@@ -218,7 +188,6 @@ def table_statements(plan: SchemaPlan) -> list[str]:
         stmts.append(_association_table_ddl(plan))
     for coll in plan.collections:
         stmts.append(_table_ddl(coll.table))
-    stmts.append(_collection_capability_seed_ddl(plan))
     stmts.append(schema_rules.seed_ddl(plan))
     if plan.association_role_rows:
         stmts.append(_association_role_seed_ddl(plan))

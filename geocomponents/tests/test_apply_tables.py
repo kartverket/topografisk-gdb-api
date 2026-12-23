@@ -46,7 +46,6 @@ def _fk_plan(
         colls.append(
             CollectionPlan(
                 collection_name=name,
-                feature_model="simple",
                 table=table,
                 functions={},  # apply_tables doesn't touch functions
             )
@@ -85,7 +84,6 @@ def test_apply_tables_grown_plan_survives_duplicate_fk_from_prior_run(db):
         assert [r[0] for r in rows] == [
             "a",
             "b",
-            "collection_capability",
             "schema_rule",
         ]
     finally:

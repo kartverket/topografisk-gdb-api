@@ -54,7 +54,7 @@ def sample_feature(coll, *, geometry=_DEFAULT_GEOMETRY, properties=None, fid=Non
     props.update(
         (g.name, GEOM[g.geometry_type])
         for g in coll.geometries
-        if g.name != coll.primary_geometry and g.required and g.derived is None
+        if g.name != coll.primary_geometry and g.required
     )
     if properties:
         props.update(properties)

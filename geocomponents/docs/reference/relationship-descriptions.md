@@ -51,7 +51,7 @@ For example, a `building` feature linked to a `parcel` without an `id` path look
 ```
 
 Link writes validate the array, target collection, identifier key, and target feature.
-For `feature_model: topology` collections, writes go through `ogc.transaction`, not direct single-feature writes.
+Deleting a feature removes its own links; deleting a feature that other features still link to raises `P0001` (HTTP 422) naming those sources, which must be updated first.
 
 If the target collection declares `id: identifikasjon.lokalid`, its links use `lokalid` instead of `id`:
 
