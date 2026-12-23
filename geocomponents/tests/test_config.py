@@ -86,7 +86,7 @@ def test_descriptions_dir_defaults_to_shared_repo_folder(clean_env):
 
     assert (
         config.descriptions_dir()
-        == Path(__file__).resolve().parents[2] / "descriptions"
+        == Path(__file__).resolve().parents[2] / "models" / "example-descriptions"
     )
 
 

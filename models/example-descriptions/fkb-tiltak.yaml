@@ -1,0 +1,391 @@
+name: FKBTiltak
+srid: 5973
+title: FKB-Tiltak
+description: FKB-Tiltak 5.1
+collections:
+- name: BygningTiltak
+  title: BygningTiltak
+  description: Tiltak som gjelder Bygning etter plan- og bygningsloven. Kommunene
+    er ansvarlige for saksbehandling etter Pbl og føring av BygningTiltak i tiltaksbasen.Bygningsnummer
+    (og ev. bygningsendringsnummer) fra Matrikkelen registreres på tiltaket så fort
+    bygningen er etablert i Matrikkelen. .Område-geometrien til tiltaket angir området
+    i grunnriss som bygningen skal bygges innenfor. Dette vil normalt samsvare med
+    byggets planlagte yttervegger. .Dersom man ønsker å gi informasjon om bygningens
+    planlagte høyde kan dette gjøres ved å:.1. Angi høydeverdier på områdegeometrien
+    og sette høydereferanse topp. Geometrien må inneholde mønehøyde (høyeste nivå
+    på bygget). .2. Angi en verdi for maks høyde over gjennomsnittlig terrenghøyde
+    .3. Registrere objekter av typen BygningKnekklinje som beskriver planlagt form
+    på bygget i 2.5D i mer detalj. .Ved registrering av tiltak under bakken benyttes
+    Medium U på tiltaksomriss. Kotehøyde på omriss gis som høyeste taknivå og kotehøyde
+    på laveste gulvnivå legges inn på egenskap Lavestegulv
+  geometries:
+  - name: område
+    type: Polygon
+    has_z: true
+    required: false
+  - name: posisjon
+    type: Point
+    has_z: true
+    required: false
+  primary_geometry: område
+  fields:
+  - name: bygningsnummer
+    type: integer
+  - name: bygningsendringløpenummer
+    type: integer
+  - name: høydereferanse
+    codelist: Høydereferanse
+    required: true
+  - name: lavestegulv
+    type: number
+  - name: høydeoverbakken
+    type: number
+  - name: tiltakstypeBygning
+    codelist: TiltakstypeBygning
+    required: true
+  - name: saksreferanse
+    type: string
+    required: true
+  - name: behandlingsstatus
+    codelist: Behandlingsstatus
+    required: true
+  - name: kartregistrering
+    codelist: Kartregistrering
+    required: true
+  - name: behandlingsdato
+    type: date
+  - name: eksternpeker
+    type: string
+  - name: identifikasjon
+    type: object
+    required: true
+    fields:
+    - name: lokalId
+      type: string
+      required: true
+    - name: navnerom
+      type: string
+      required: true
+    - name: versjonId
+      type: string
+  - name: oppdateringsdato
+    type: timestamp
+    required: true
+  - name: sluttdato
+    type: timestamp
+  - name: datafangstdato
+    type: date
+  - name: kvalitet
+    type: object
+    fields:
+    - name: datafangstmetode
+      codelist: Datafangstmetode
+      required: true
+    - name: nøyaktighet
+      type: integer
+    - name: synbarhet
+      codelist: Synbarhet
+    - name: datafangstmetodeHøyde
+      codelist: Datafangstmetode
+    - name: nøyaktighetHøyde
+      type: integer
+  - name: informasjon
+    type: string
+  - name: medium
+    codelist: Medium
+    required: true
+  relationships:
+  - property: beskriverTakform
+    target: BygningKnekklinje
+    description: Geometri som beskriver takformen til bygningen i 2.5D. Som minimum
+      bør toppen av byggets avgrensninger registreres og gjerne også knekklinjer som
+      beskriver takformen inne på taket (mønelinjer, taksprang osv.)
+  id: identifikasjon.lokalId
+  server_managed:
+    identifikasjon.versjonId: timestamp_iso
+    oppdateringsdato: timestamp_iso
+- name: SamferdselTiltak
+  title: SamferdselTiltak
+  description: Tiltak som gjelder utbygging av infrastruktur for samferdsel. .Tiltaksansvarlig
+    har ansvar for å oppdatere tiltaksbasen med informasjon om saksbehandling og framdrift
+    samt å oppdatere grunnkartet med nye data når utbyggingen er ferdigstilt.
+  geometries:
+  - name: område
+    type: Polygon
+    has_z: true
+    required: false
+  - name: posisjon
+    type: Point
+    has_z: true
+    required: false
+  primary_geometry: område
+  fields:
+  - name: tiltaksansvarlig
+    codelist: Tiltaksansvarlig
+    required: true
+  - name: ferdigstiltDato
+    type: date
+  - name: saksreferanse
+    type: string
+    required: true
+  - name: behandlingsstatus
+    codelist: Behandlingsstatus
+    required: true
+  - name: kartregistrering
+    codelist: Kartregistrering
+    required: true
+  - name: behandlingsdato
+    type: date
+  - name: eksternpeker
+    type: string
+  - name: identifikasjon
+    type: object
+    required: true
+    fields:
+    - name: lokalId
+      type: string
+      required: true
+    - name: navnerom
+      type: string
+      required: true
+    - name: versjonId
+      type: string
+  - name: oppdateringsdato
+    type: timestamp
+    required: true
+  - name: sluttdato
+    type: timestamp
+  - name: datafangstdato
+    type: date
+  - name: kvalitet
+    type: object
+    fields:
+    - name: datafangstmetode
+      codelist: Datafangstmetode
+      required: true
+    - name: nøyaktighet
+      type: integer
+    - name: synbarhet
+      codelist: Synbarhet
+    - name: datafangstmetodeHøyde
+      codelist: Datafangstmetode
+    - name: nøyaktighetHøyde
+      type: integer
+  - name: informasjon
+    type: string
+  - name: medium
+    codelist: Medium
+    required: true
+  relationships: []
+  id: identifikasjon.lokalId
+  server_managed:
+    identifikasjon.versjonId: timestamp_iso
+    oppdateringsdato: timestamp_iso
+- name: AndreTiltak
+  title: AndreTiltak
+  description: andre typer tiltak enn tiltak for bygninger og samferdselsutbygging.Tiltaksansvarlig
+    har ansvar for å oppdatere tiltaksbasen med informasjon om saksbehandling og framdrift
+    samt å oppdatere grunnkartet med nye data når utbyggingen er ferdigstilt.
+  geometries:
+  - name: område
+    type: Polygon
+    has_z: true
+    required: false
+  - name: posisjon
+    type: Point
+    has_z: true
+    required: false
+  primary_geometry: område
+  fields:
+  - name: tiltaksansvarlig
+    codelist: Tiltaksansvarlig
+    required: true
+  - name: andretiltak
+    codelist: AndretiltakType
+    required: true
+  - name: saksreferanse
+    type: string
+    required: true
+  - name: behandlingsstatus
+    codelist: Behandlingsstatus
+    required: true
+  - name: kartregistrering
+    codelist: Kartregistrering
+    required: true
+  - name: behandlingsdato
+    type: date
+  - name: eksternpeker
+    type: string
+  - name: identifikasjon
+    type: object
+    required: true
+    fields:
+    - name: lokalId
+      type: string
+      required: true
+    - name: navnerom
+      type: string
+      required: true
+    - name: versjonId
+      type: string
+  - name: oppdateringsdato
+    type: timestamp
+    required: true
+  - name: sluttdato
+    type: timestamp
+  - name: datafangstdato
+    type: date
+  - name: kvalitet
+    type: object
+    fields:
+    - name: datafangstmetode
+      codelist: Datafangstmetode
+      required: true
+    - name: nøyaktighet
+      type: integer
+    - name: synbarhet
+      codelist: Synbarhet
+    - name: datafangstmetodeHøyde
+      codelist: Datafangstmetode
+    - name: nøyaktighetHøyde
+      type: integer
+  - name: informasjon
+    type: string
+  - name: medium
+    codelist: Medium
+    required: true
+  relationships: []
+  id: identifikasjon.lokalId
+  server_managed:
+    identifikasjon.versjonId: timestamp_iso
+    oppdateringsdato: timestamp_iso
+- name: BygningKnekklinje
+  title: BygningKnekklinje
+  description: Geometri som beskriver takformen til bygningen i 2.5D. Som minimum
+    bør toppen av byggets avgrensninger registreres og gjerne også knekklinjer som
+    beskriver takformen inne på taket (mønelinjer, taksprang osv.)
+  geometries:
+  - name: grense
+    type: LineString
+    has_z: true
+    required: true
+  primary_geometry: grense
+  fields:
+  - name: kartregistrering
+    codelist: Kartregistrering
+    required: true
+  - name: knekklinjetype
+    codelist: Knekklinjetype
+    required: true
+  - name: identifikasjon
+    type: object
+    required: true
+    fields:
+    - name: lokalId
+      type: string
+      required: true
+    - name: navnerom
+      type: string
+      required: true
+    - name: versjonId
+      type: string
+  - name: oppdateringsdato
+    type: timestamp
+    required: true
+  - name: sluttdato
+    type: timestamp
+  - name: datafangstdato
+    type: date
+  - name: kvalitet
+    type: object
+    fields:
+    - name: datafangstmetode
+      codelist: Datafangstmetode
+      required: true
+    - name: nøyaktighet
+      type: integer
+    - name: synbarhet
+      codelist: Synbarhet
+    - name: datafangstmetodeHøyde
+      codelist: Datafangstmetode
+    - name: nøyaktighetHøyde
+      type: integer
+  - name: informasjon
+    type: string
+  - name: medium
+    codelist: Medium
+    required: true
+  relationships: []
+  id: identifikasjon.lokalId
+  server_managed:
+    identifikasjon.versjonId: timestamp_iso
+    oppdateringsdato: timestamp_iso
+codelists:
+- name: Høydereferanse
+  values:
+  - code: fot
+  - code: ukjent
+  - code: topp
+- name: TiltakstypeBygning
+  values:
+  - code: riving
+  - code: endring
+  - code: nybygg
+- name: Behandlingsstatus
+  values:
+  - code: soknad
+  - code: trukket
+  - code: midlertidig
+  - code: godkjent
+  - code: foreldet
+  - code: avslatt
+- name: Kartregistrering
+  values:
+  - code: '1'
+  - code: '2'
+- name: Datafangstmetode
+  values:
+  - code: byg
+  - code: ukj
+  - code: pla
+  - code: sat
+  - code: gen
+  - code: fot
+  - code: dig
+  - code: lan
+- name: Synbarhet
+  values:
+  - code: '2'
+  - code: '3'
+  - code: '0'
+  - code: '1'
+- name: Medium
+  values:
+  - code: T
+  - code: X
+  - code: D
+  - code: I
+  - code: U
+  - code: V
+  - code: B
+  - code: L
+- name: Tiltaksansvarlig
+  values:
+  - code: baneNor
+  - code: nve
+  - code: vegvesen
+  - code: fylke
+  - code: kommune
+  - code: nyeVeier
+- name: AndretiltakType
+  values:
+  - code: andre
+  - code: sjo
+  - code: energi
+  - code: masse
+- name: Knekklinjetype
+  values:
+  - code: monelinje
+  - code: fasadeliv
+  - code: takkant
+  - code: annen

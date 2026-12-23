@@ -1,255 +1,180 @@
-"""Convert a QMS (SOSI Quality Metadata Schema) JSON file to a geocomponents
-dataset description YAML.
-
-Tested against FKB-format QMS files (FKB-Bane 5.0). FKB-specific conventions:
-- Struct with DAT TypeName "Identifikasjon" → outward_identifier + server_managed versjonId.
-- Field with DAT TypeName "oppdateringsdato" → server_managed timestamp_iso.
-- Geometry GM_Curve → LineString.
-- Norwegian characters in identifiers are transliterated (ø→o, æ→ae, å→a).
-"""
+"""Convert a QMS JSON export and domain YAML into a dataset description."""
 
 from __future__ import annotations
 
-import re
-import sys
+import argparse
+import json
 from pathlib import Path
 
 import yaml
 
-# ---------------------------------------------------------------------------
-# Identifier normalisation
-# ---------------------------------------------------------------------------
-_TRANSLIT = str.maketrans(
-    "øæåØÆÅéèêëàáâäíìîïóòôöúùûü",
-    "oaeOAEeeeeaaaaiiiioooouuuu",
+from geocomponents.descriptions.factory import (
+    ParsedUML,
+    UMLCollection,
+    UMLGeometry,
+    build_dataset_description,
+)
+from geocomponents.descriptions.models import (
+    CodeList,
+    CodeListValue,
+    DomainDef,
+    FieldDef,
+    GeometryType,
+    RelationshipDef,
 )
 
-
-def _safe_id(raw: str) -> str:
-    """Lowercase and transliterate Norwegian characters for legacy QMS output.
-
-    Non-ASCII characters that remain after transliteration are replaced with
-    underscores. The result is capped at 40 characters.
-    """
-    s = raw.translate(_TRANSLIT).lower()
-    s = re.sub(r"[^a-z0-9_]", "_", s)
-    s = s.lstrip("0123456789_") or "x"
-    return s[:40]
-
-
-# ---------------------------------------------------------------------------
-# Type mappings
-# ---------------------------------------------------------------------------
-_QMS_SCALAR_TYPES: dict[str, str] = {
+_SCALAR_TYPES = {
     "String": "string",
     "URI": "string",
     "Integer": "integer",
     "DateTime": "timestamp",
     "Date": "date",
+    "Bool": "boolean",
     "Boolean": "boolean",
     "Real": "number",
     "Number": "number",
 }
-
-_GM_TO_GEOCOMPONENTS: dict[str, str] = {
-    "GM_Curve": "MultiLineString",
-    "GM_Point": "MultiPoint",
-    "GM_Surface": "MultiPolygon",
+_GEOMETRY_TYPES: dict[str, GeometryType] = {
+    "GM_Curve": "LineString",
+    "GM_Point": "Point",
+    "GM_Surface": "Polygon",
     "GM_MultiCurve": "MultiLineString",
     "GM_MultiPoint": "MultiPoint",
     "GM_MultiSurface": "MultiPolygon",
 }
 
-# DAT TypeName → scalar server_managed token for top-level fields.
-_DAT_SCALAR_SERVER_MANAGED: dict[str, str] = {
-    "oppdateringsdato": "timestamp_iso",
-}
 
-# DAT TypeName that triggers the FKB outward_identifier / versjonId convention.
-_FKB_IDENTIFIKASJON_TYPENAME = "Identifikasjon"
+def _parse_attribute(
+    raw_attr: dict,
+    codelists_by_uuid: dict[str, CodeList],
+    used_codelists: dict[str, CodeList],
+    where: str,
+) -> FieldDef:
+    name = raw_attr["Name"]
+    where = f"{where} / field {name!r}"
+    kind = raw_attr["Type"]
+    field: dict = {"name": name}
+    if raw_attr.get("MultiplicityMin", 0) >= 1:
+        field["required"] = True
 
-
-# ---------------------------------------------------------------------------
-# Core conversion helpers
-# ---------------------------------------------------------------------------
-def _build_dat_lookup(data: dict) -> dict[str, dict]:
-    """UUID → DAT entry map for fast lookup."""
-    return {entry["UUID"]: entry for entry in data.get("DefaultAttributeTypes", [])}
-
-
-def _convert_attr(  # noqa: C901, will be changed in a PR currently in progress (2026-12-11)
-    attr: dict,
-    dat_by_uuid: dict[str, dict],
-    codelists: dict[str, dict],  # name → codelist dict; mutated
-) -> dict | None:
-    """Convert one QMS AttributeType entry to a geocomponents field dict.
-
-    Returns None when the type is unknown or the attribute should be omitted.
-    Codelists discovered are registered into *codelists* (keyed by name, deduped).
-    """
-    qms_type = attr.get("Type", "")
-    name = _safe_id(attr["Name"])
-    required = attr.get("MultiplicityMin", 0) >= 1
-
-    if qms_type == "CodeList":
-        dat = dat_by_uuid.get(attr.get("UUID", ""))
-        if dat and dat.get("CodeList"):
-            cl_name = _safe_id(dat["TypeName"])
-            if cl_name not in codelists:
-                codelists[cl_name] = {
-                    "name": cl_name,
-                    "values": [{"code": v["Value"]} for v in dat["CodeList"]],
-                }
-            fld: dict = {"name": name, "codelist": cl_name}
-        else:
-            fld = {"name": name, "type": "string"}
-        if required:
-            fld["required"] = True
-        return fld
-
-    if qms_type == "Struct":
-        sub_attrs = attr.get("AttributeTypes", [])
-        sub_fields = []
-        for sub in sub_attrs:
-            sf = _convert_attr(sub, dat_by_uuid, codelists)
-            if sf:
-                sub_fields.append(sf)
-        fld = {"name": name, "type": "object"}
-        if required:
-            fld["required"] = True
-        fld["fields"] = sub_fields
-        return fld
-
-    geocomponents_type = _QMS_SCALAR_TYPES.get(qms_type)
-    if geocomponents_type is None:
-        return None
-    fld = {"name": name, "type": geocomponents_type}
-    if required:
-        fld["required"] = True
-    return fld
+    if kind == "Struct":
+        field["type"] = "object"
+        field["fields"] = [
+            _parse_attribute(child, codelists_by_uuid, used_codelists, where)
+            for child in raw_attr["AttributeTypes"]
+        ]
+    elif kind == "CodeList":
+        codelist = codelists_by_uuid[raw_attr["UUID"]]
+        previous = used_codelists.setdefault(codelist.name, codelist)
+        if previous != codelist:
+            raise ValueError(f"{where}: conflicting code lists named {codelist.name!r}")
+        field["codelist"] = codelist.name
+    elif kind in _SCALAR_TYPES:
+        field["type"] = _SCALAR_TYPES[kind]
+    else:
+        raise ValueError(f"{where}: unsupported QMS attribute type {kind!r}")
+    return FieldDef.model_validate(field)
 
 
-def _convert_feature_type(
-    ft: dict,
-    dat_by_uuid: dict[str, dict],
-    codelists: dict[str, dict],
-    has_z: bool,
-) -> dict:
-    """Convert one QMS FeatureType to a geocomponents collection dict."""
-    coll_name = _safe_id(ft["Name"])
-    description = ft.get("Description", "")
-
-    geo_types = ft.get("GeometryTypes", [])
-    gm_type = geo_types[0]["Type"] if geo_types else "GM_Curve"
-    geom_type = _GM_TO_GEOCOMPONENTS.get(gm_type, "LineString")
-
-    fields: list[dict] = []
-    outward_identifier: str | None = None
-    server_managed: dict[str, str] = {}
-
-    for attr in ft.get("AttributeTypes", []):
-        qms_type = attr.get("Type", "")
-        attr_name = _safe_id(attr["Name"])
-        dat = dat_by_uuid.get(attr.get("UUID", ""))
-
-        # Top-level scalar fields managed by the server (e.g. oppdateringsdato).
-        if dat and dat.get("TypeName") in _DAT_SCALAR_SERVER_MANAGED:
-            server_managed[attr_name] = _DAT_SCALAR_SERVER_MANAGED[dat["TypeName"]]
-            fld = _convert_attr(attr, dat_by_uuid, codelists)
-            if fld:
-                fields.append(fld)
-            continue
-
-        # FKB Identifikasjon struct → outward_identifier + server_managed versjonid.
-        if (
-            qms_type == "Struct"
-            and dat
-            and dat.get("TypeName") == _FKB_IDENTIFIKASJON_TYPENAME
-        ):
-            outward_identifier = f"{attr_name}.lokalid"
-            server_managed[f"{attr_name}.versjonid"] = "timestamp_iso"
-            fld = _convert_attr(attr, dat_by_uuid, codelists)
-            if fld:
-                fields.append(fld)
-            continue
-
-        fld = _convert_attr(attr, dat_by_uuid, codelists)
-        if fld:
-            fields.append(fld)
-
-    coll: dict = {
-        "name": coll_name,
-        "title": ft["Name"],
-        "description": description,
-        "geometry": {"type": geom_type, "has_z": has_z},
+def parse_qms_json(qms_json: dict) -> ParsedUML:
+    """Translate a trusted QMS export into parsed UML data."""
+    codelists_by_uuid = {
+        att["UUID"]: CodeList(
+            name=att["TypeName"],
+            values=[CodeListValue(code=value["Value"]) for value in att["CodeList"]],
+        )
+        for att in qms_json["DefaultAttributeTypes"]
+        if "CodeList" in att
     }
-    if outward_identifier:
-        coll["outward_identifier"] = outward_identifier
-    if server_managed:
-        coll["server_managed"] = server_managed
-    coll["fields"] = fields
-    return coll
-
-
-# ---------------------------------------------------------------------------
-# Public API
-# ---------------------------------------------------------------------------
-def convert_qms(data: dict, dataset_name: str, srid: int, has_z: bool) -> str:
-    """Convert a QMS schema dict to a geocomponents dataset YAML string."""
-    dat_by_uuid = _build_dat_lookup(data)
-    codelists: dict[str, dict] = {}
+    used_codelists: dict[str, CodeList] = {}
     collections = []
+    for feature in qms_json["FeatureTypes"]:
+        name = feature["Name"]
+        where = f"feature {name!r}"
+        geometries = []
+        for geometry in feature["GeometryTypes"]:
+            kind = geometry["Type"]
+            if kind not in _GEOMETRY_TYPES:
+                raise ValueError(
+                    f"{where} / geometry {geometry['Name']!r}: "
+                    f"unsupported QMS geometry type {kind!r}"
+                )
+            geometries.append(
+                UMLGeometry(
+                    name=geometry["Name"],
+                    type=_GEOMETRY_TYPES[kind],
+                    required=geometry["MultiplicityMin"] >= 1,
+                )
+            )
+        relationships = []
+        for role in feature.get("Roles", []):
+            if role["Navigable"] != "Navigable":
+                raise ValueError(
+                    f"{where} / role {role['Name']!r}: unexpected navigability "
+                    f"{role['Navigable']!r}"
+                )
+            relationships.append(
+                RelationshipDef(
+                    property=role["Name"],
+                    target=role["TargetType"],
+                    description=role.get("Description"),
+                )
+            )
+        collections.append(
+            UMLCollection(
+                name=name,
+                title=name,
+                description=feature.get("Description", ""),
+                geometries=geometries,
+                fields=[
+                    _parse_attribute(attr, codelists_by_uuid, used_codelists, where)
+                    for attr in feature["AttributeTypes"]
+                ],
+                relationships=relationships,
+            )
+        )
 
-    for ft in data.get("FeatureTypes", []):
-        collections.append(_convert_feature_type(ft, dat_by_uuid, codelists, has_z))
-
-    obj_katalog = data.get("Objektkatalog", {})
-    title = obj_katalog.get("ObjektkatalogFullstendigNavn") or dataset_name
-    version = obj_katalog.get("Versjon", "")
-    description = f"{title} {version}".strip() if version else title
-
-    dataset: dict = {
-        "name": dataset_name,
-        "srid": srid,
-        "title": title,
-        "description": description,
-        "collections": collections,
-        "codelists": list(codelists.values()),
-    }
-    return yaml.dump(
-        dataset, allow_unicode=True, sort_keys=False, default_flow_style=False
+    catalogue = qms_json["Objektkatalog"]
+    title = catalogue["ObjektkatalogFullstendigNavn"]
+    version = catalogue.get("Versjon")
+    return ParsedUML(
+        name=catalogue["Kortnavn"],
+        title=title,
+        description=f"{title} {version}" if version else title,
+        collections=collections,
+        codelists=list(used_codelists.values()),
     )
 
 
-# ---------------------------------------------------------------------------
-# CLI entry point  (python -m geocomponents.convert or via typer in cli.py)
-# ---------------------------------------------------------------------------
-def _cli_main() -> None:  # pragma: no cover
-    import argparse
-    import json
-
-    parser = argparse.ArgumentParser(
-        description="Convert a QMS JSON schema to a geocomponents dataset YAML."
+def convert_qms(qms_json: dict, domain: dict) -> str:
+    """Convert QMS and domain data to validated dataset-description YAML."""
+    schema = parse_qms_json(qms_json)
+    settings = DomainDef.model_validate(domain)
+    dataset = build_dataset_description(schema, settings)
+    return yaml.safe_dump(
+        dataset.model_dump(exclude_unset=True, exclude_none=True),
+        allow_unicode=True,
+        sort_keys=False,
+        default_flow_style=False,
     )
-    parser.add_argument("input", type=Path, help="QMS JSON input file")
-    parser.add_argument("output", type=Path, help="YAML output file")
-    parser.add_argument("--dataset-name", required=True, help="Dataset identifier")
+
+
+def _cli_main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--uml", required=True, type=Path, help="QMS JSON input file")
     parser.add_argument(
-        "--srid", type=int, default=4326, help="Geometry SRID (default: 4326)"
+        "--domain", required=True, type=Path, help="Domain YAML input file"
     )
     parser.add_argument(
-        "--has-z",
-        type=bool,
-        default=True,
-        help="Geometries has z coordinates (default True)",
+        "--output", required=True, type=Path, help="Dataset YAML output file"
     )
     args = parser.parse_args()
 
-    data = json.loads(args.input.read_text(encoding="utf-8"))
-    yaml_str = convert_qms(data, args.dataset_name, srid=args.srid, has_z=args.has_z)
-    args.output.write_text(yaml_str, encoding="utf-8")
-    sys.stderr.write(f"Written: {args.output}\n")
+    qms_json = json.loads(args.uml.read_text(encoding="utf-8"))
+    domain = yaml.safe_load(args.domain.read_text(encoding="utf-8"))
+    result = convert_qms(qms_json, domain)
+    args.output.write_text(result, encoding="utf-8")
 
 
-if __name__ == "__main__":  # pragma: no cover
+if __name__ == "__main__":
     _cli_main()

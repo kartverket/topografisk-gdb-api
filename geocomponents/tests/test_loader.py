@@ -24,7 +24,7 @@ from geocomponents.descriptions.models import (
 )
 from geocomponents.schema.build import build_schema_plan
 
-DESCRIPTIONS = Path(__file__).resolve().parents[2] / "descriptions"
+DESCRIPTIONS = Path(__file__).resolve().parents[2] / "models" / "example-descriptions"
 TOPOLOGY_FIXTURE = (
     Path(__file__).resolve().parent / "fixtures" / "topology_fixture.yaml"
 )

@@ -5,6 +5,7 @@ Use these pages to look up the exact description keys and database behavior.
 ## Descriptions
 
 - [Dataset descriptions](./dataset-descriptions.md) cover dataset-level keys.
+- [Domain files for QMS conversion](./domain-file.md) cover conversion settings.
 - [Collection descriptions](./collection-descriptions.md) cover collections and generated columns.
 - [Field descriptions](./field-descriptions.md) cover attributes, nested fields, and built-in types.
 - [Geometry descriptions](./geometry-descriptions.md) cover geometry settings and derived geometries.
