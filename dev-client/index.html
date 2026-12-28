@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>geocomponents dev client</title>
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+  <link rel="stylesheet" href="style.css">
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+  <script type="module" src="js/app.js"></script>
+</head>
+<body>
+  <aside>
+    <select id="dataset" aria-label="Dataset"><option value="" disabled selected>Choose a dataset…</option></select>
+    <select id="collection" aria-label="Collection or process" hidden></select>
+    <h1 id="title"></h1>
+    <p id="description"></p>
+    <dl id="facts"></dl>
+    <p id="hint"></p>
+    <div id="actions"></div>
+    <div id="geometry-picker" class="row" hidden>
+      <label>Geometry on the map <select id="geometry-name"></select></label>
+      <button id="geometry-redraw" title="Discard this geometry and draw it again">Redraw</button>
+    </div>
+    <div id="form"></div>
+    <details>
+      <summary>Raw request</summary>
+      <div class="row">
+        <select id="raw-method"><option>GET</option><option>POST</option><option>PUT</option>
+          <option>PATCH</option><option>DELETE</option><option>OPTIONS</option></select>
+        <input id="raw-url" value="/api/datasets">
+      </div>
+      <select id="raw-type"><option>application/geo+json</option>
+        <option>application/merge-patch+json</option><option>application/json</option></select>
+      <textarea id="raw-body" rows="12" spellcheck="false"></textarea>
+      <button id="raw-send">Send</button>
+    </details>
+  </aside>
+  <main>
+    <div id="map"></div>
+    <div id="response" hidden>
+      <button class="close" title="Close">×</button>
+      <span class="status"></span> <span class="line"></span>
+      <div class="message"></div>
+      <pre class="body"></pre>
+    </div>
+  </main>
+</body>
+</html>
