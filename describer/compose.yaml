@@ -1,0 +1,49 @@
+# Started by server.py; see README.md.
+name: geocomponents-describer
+
+x-geocomponents: &geocomponents
+  image: geocomponents-describer
+  build: ../geocomponents
+  environment: &environment
+    DB_HOST: db
+    DB_PORT: "5432"
+    DB_NAME: geocomponents
+    DB_USER: geocomponents
+    DB_PASSWORD: geocomponents
+    GEOCOMPONENTS_DESCRIPTIONS: /app/descriptions
+  volumes:
+    - ../geocomponents/src:/app/src:ro
+    - ./data/descriptions:/app/descriptions:ro
+  depends_on:
+    db:
+      condition: service_healthy
+
+services:
+  db:
+    image: imresamu/postgis:17-3.6-alpine
+    environment:
+      POSTGRES_USER: geocomponents
+      POSTGRES_PASSWORD: geocomponents
+      POSTGRES_DB: geocomponents
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U geocomponents"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+
+  migrate:
+    <<: *geocomponents
+    command: ["apply-schema"]
+
+  api:
+    <<: *geocomponents
+    environment:
+      <<: *environment
+      GEOCOMPONENTS_BASE_URL: http://localhost:8001
+    ports:
+      - "127.0.0.1:8001:8000"
+
+volumes:
+  pgdata:
