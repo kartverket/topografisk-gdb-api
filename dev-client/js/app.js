@@ -34,7 +34,7 @@ async function start() {
   state.datasets = await api.discover();
   $("dataset").append(...state.datasets.map((d) => new Option(d.title || d.id, d.id)));
   // The URL hash (dataset/collections/id) reopens what was chosen before a reload.
-  const [datasetId, ...choice] = location.hash.slice(1).split("/");
+  const [datasetId, ...choice] = decodeURIComponent(location.hash.slice(1)).split("/");
   if (state.datasets.some((d) => d.id === datasetId)) {
     $("dataset").value = datasetId;
     openDataset(choice.join("/"));

@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="nb">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Datasettbeskriver</title>
+  <link rel="stylesheet" href="/style.css">
+  <script type="module" src="/app.js"></script>
+</head>
+<body>
+  <header><strong>geocomponents</strong> <span>/ Datasettbeskriver</span></header>
+  <main>
+    <p class="eyebrow">Datasett</p>
+    <h1>Beskriv et nytt datasett</h1>
+    <p class="lead">Last opp en QMS-eksport av UML-modellen. Vi bygger beskrivelsen fra modellen og spør deg om resten.</p>
+    <label id="drop" class="drop">
+      <input id="file" type="file" accept=".json,application/json">
+      <span class="drop-icon" aria-hidden="true">↑</span>
+      <strong>Slipp UML-filen her</strong>
+      <span>eller klikk for å velge en JSON-fil</span>
+    </label>
+    <p id="message" class="error" role="alert" hidden></p>
+    <section>
+      <h2>Dine datasett <span id="count"></span></h2>
+      <p id="empty" class="hint">Ingen datasett ennå.</p>
+      <ul id="datasets"></ul>
+    </section>
+  </main>
+  <dialog id="wizard" aria-labelledby="wizard-title">
+    <form id="wizard-form" novalidate>
+      <div class="dialog-header">
+        <div><p class="eyebrow" id="progress"></p><h2 id="wizard-title"></h2></div>
+        <button type="button" id="close" class="ghost" aria-label="Lukk">×</button>
+      </div>
+      <div id="step"></div>
+      <p id="wizard-error" class="error" role="alert" hidden></p>
+      <div class="dialog-footer">
+        <button type="button" id="back" class="secondary">Tilbake</button>
+        <button type="submit" id="next">Neste</button>
+      </div>
+    </form>
+  </dialog>
+</body>
+</html>

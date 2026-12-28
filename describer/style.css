@@ -1,0 +1,68 @@
+:root { font: 16px/1.5 system-ui, sans-serif; color: #18372e; background: #f6f7f2; }
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+body { margin: 0; }
+header { padding: 18px max(24px, calc((100vw - 980px) / 2)); border-bottom: 1px solid #dce5da; background: white; }
+header span { color: #698075; }
+main { max-width: 980px; margin: 64px auto; padding: 0 24px; }
+h1 { font-size: clamp(2rem, 5vw, 3rem); line-height: 1.12; margin: 8px 0 16px; }
+h2 { font-size: 1.35rem; margin: 0; }
+p, .hint { color: #55695c; }
+.lead { max-width: 700px; margin-bottom: 36px; }
+.hint { font-size: .87rem; margin: 6px 0 14px; display: block; font-weight: 400; }
+.error { color: #9d332c; white-space: pre-wrap; overflow-wrap: anywhere; }
+.eyebrow { color: #20735b; text-transform: uppercase; letter-spacing: .12em; font-weight: 700; font-size: .8rem; margin: 0; }
+a { color: #147052; font-weight: 650; }
+
+.drop { border: 2px dashed #9abca8; border-radius: 14px; min-height: 220px; background: white; cursor: pointer;
+  display: flex; flex-direction: column; justify-content: center; align-items: center; gap: 8px; }
+.drop:hover, .drop.dragging, .drop:focus-within { border-color: #287c5b; background: #f3faf5; }
+.drop input { position: absolute; width: 1px; height: 1px; opacity: 0; }
+.drop-icon { display: grid; place-items: center; width: 48px; height: 48px; border-radius: 50%;
+  background: #e5f3eb; color: #187552; font-size: 2rem; }
+section { margin-top: 56px; }
+section h2 { border-bottom: 1px solid #dce5da; padding-bottom: 14px; }
+#count { color: #698075; font-weight: 400; }
+#datasets { list-style: none; padding: 0; }
+#datasets li { display: flex; justify-content: space-between; align-items: center; gap: 16px;
+  border-bottom: 1px solid #dce5da; padding: 16px 0; }
+#datasets small { display: block; color: #698075; }
+.files { display: flex; gap: 16px; }
+
+button { background: #147052; color: white; border: 1px solid #147052; border-radius: 7px; padding: 10px 18px;
+  font: inherit; font-weight: 600; cursor: pointer; }
+button:hover { background: #0e503b; }
+button:disabled { cursor: wait; opacity: .6; }
+button.secondary, button.ghost { color: #184831; background: transparent; border-color: #aec3b4; }
+button.secondary:hover, button.ghost:hover { background: #eef5ef; }
+button.ghost { border: 0; font-size: 1.6rem; padding: 0 8px; }
+button.small { padding: 6px 12px; font-size: .9rem; }
+
+dialog { width: min(720px, calc(100vw - 24px)); max-height: 92vh; padding: 0; border: 1px solid #dce5da;
+  border-radius: 12px; box-shadow: 0 24px 90px #11281955; color: inherit; }
+dialog::backdrop { background: #12251caa; }
+.dialog-header, .dialog-footer { display: flex; justify-content: space-between; align-items: center; padding: 20px 28px; }
+.dialog-header { border-bottom: 1px solid #e4eae3; }
+.dialog-footer { border-top: 1px solid #e4eae3; }
+#step { padding: 20px 28px; overflow-y: auto; max-height: 64vh; }
+#wizard-error { padding: 0 28px; }
+
+label.field { display: block; font-weight: 600; margin: 14px 0; }
+input, select { padding: 9px; border-radius: 6px; border: 1px solid #a9bdb1; font: inherit; background: white; min-width: 0; }
+label.field input, label.field select { display: block; width: 100%; margin-top: 6px; }
+input:focus, select:focus { outline: 2px solid #147052; outline-offset: 1px; }
+label.check { display: flex; gap: 10px; align-items: baseline; margin: 10px 0; }
+input[type="checkbox"], input[type="radio"] { accent-color: #147052; }
+fieldset { border: 1px solid #dce5da; border-radius: 8px; margin: 14px 0; padding: 10px 16px; }
+legend { font-weight: 700; padding: 0 4px; }
+.row { display: grid; grid-template-columns: 1fr auto auto; gap: 8px; margin: 8px 0; }
+
+details { border: 1px solid #dce5da; border-radius: 8px; margin: 10px 0; background: #fbfcfa; }
+details[open] { background: white; }
+summary { cursor: pointer; padding: 12px 16px; display: flex; flex-wrap: wrap; gap: 4px 12px; align-items: baseline; }
+summary span { color: #62766b; font-size: .9rem; }
+summary .todo { color: #a4511c; font-weight: 700; }
+details > div { padding: 0 16px 8px; border-top: 1px solid #e4eae3; }
+.references { max-height: 140px; overflow: auto; margin: 0; padding-left: 20px; font-size: .9rem; }
+
+@media (max-width: 600px) { main { margin-top: 32px; } #datasets li { flex-direction: column; align-items: flex-start; } }

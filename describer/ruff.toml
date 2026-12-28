@@ -1,0 +1,10 @@
+extend = "../geocomponents/pyproject.toml"
+
+[lint.isort]
+known-first-party = ["describer", "geocomponents"]
+
+[lint.extend-per-file-ignores]
+"test_*.py" = [
+    "S101",     # assert in pytest
+    "S310",     # urlopen against the local test server
+]
